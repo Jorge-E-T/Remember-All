@@ -20,7 +20,7 @@
   function friendly(e) {
     const code = String((e && e.code) || ''), msg = (e && e.message) || String(e);
     if (/permission-denied|insufficient permissions/i.test(code + msg)) return 'The cloud refused. Add the Remember-All rule to your Firestore rules (step 2 of the setup).';
-    if (/invalid-credential|wrong-password|user-not-found|invalid-email|invalid-login/i.test(code)) return 'Wrong cloud e-mail or password.';
+    if (/invalid-credential|wrong-password|user-not-found|invalid-email|invalid-login/i.test(code)) return `Wrong cloud e-mail or password for the cloud project “${(cfg && cfg.projectId) || '?'}”. In Firebase → Security → Authentication → Users, check that this e-mail is listed (you can reset its password there).`;
     if (/too-many-requests/i.test(code)) return 'Too many tries. Wait a few minutes, or reset the cloud password.';
     if (/operation-not-allowed/i.test(code)) return 'E-mail/password sign-in is not turned on in Firebase (Authentication → Sign-in method).';
     if (/network-request-failed|unavailable/i.test(code)) return 'No internet connection. Try again when you’re online.';
@@ -251,10 +251,11 @@
   function paint() { pill(); const c = document.getElementById('syncCard'); if (c) renderCard(c); }
   function renderCard(el) {
     const esc = RA().esc;
-    if (state === 'unavailable') { el.innerHTML = '<h3>☁️ Cloud sync</h3><p class="muted">Cloud sync isn’t set up in this copy of the app (firebase-config.js is missing).</p>'; return; }
+    if (state === 'unavailable') { el.innerHTML = '<h3>☁️ Cloud sync</h3><p class="muted">Cloud sync isn’t set up yet. Follow SETUP.md parts 2–4: make your own Remember-All Firebase project and paste its settings into <b>firebase-config.js</b> on GitHub.</p>'; return; }
     if (state === 'off' || state === 'signedout') {
       el.innerHTML = `<h3>☁️ Cloud sync</h3>
-        <p class="muted">Keep the same list on your PC and phone. Sign in with your cloud account — the same e-mail and password you use for Thriftaholics cloud sync. Everything is encrypted with your Remember-All password before it leaves this device.</p>
+        <p class="muted">Keep the same list on your PC and phone. Sign in with the cloud e-mail and password you made in your Remember-All Firebase project (setup part 3). Everything is encrypted with your Remember-All password before it leaves this device.</p>
+        <p class="muted small">Cloud project: <b>${esc((cfg && cfg.projectId) || '—')}</b></p>
         ${state === 'signedout' ? '<p class="err">You were signed out. Sign in again to keep syncing.</p>' : ''}
         <div class="form-grid"><label class="field"><span>Cloud e-mail</span><input type="email" id="sEmail" autocomplete="username"></label>
         <label class="field"><span>Cloud password</span><input type="password" id="sPw" autocomplete="current-password"></label></div>
@@ -277,7 +278,7 @@
       : state === 'needpw' ? '🔑 The cloud copy uses a different Remember-All password.'
         : state === 'error' ? `⚠️ ${esc(errMsg)}` : 'Connecting…';
     el.innerHTML = `<h3>☁️ Cloud sync</h3>
-      <p>Signed in as <b>${esc((user && user.email) || '')}</b></p><p class="${state === 'error' || state === 'needpw' || errMsg ? 'err' : 'muted'}">${status}</p>
+      <p>Signed in as <b>${esc((user && user.email) || '')}</b> <span class="muted small">· cloud project ${esc((cfg && cfg.projectId) || '—')}</span></p><p class="${state === 'error' || state === 'needpw' || errMsg ? 'err' : 'muted'}">${status}</p>
       <div class="set-row">${state === 'needpw' ? '<button class="btn btn-primary" type="button" id="sPwFix">Enter password</button>' : ''}${state === 'error' ? '<button class="btn btn-primary" type="button" id="sRetry">Try again</button>' : ''}
         <button class="btn" type="button" id="sOff">Turn off sync on this device</button></div>
       <p class="muted small">On your other devices: open Remember-All, and on the first screen choose <b>“I already use Remember-All on another device”</b>.</p>`;
