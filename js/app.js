@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.11.30l';
+  const APP_VERSION = '2026.11.30m';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -66,7 +66,7 @@
      ENCRYPTED STORAGE (IndexedDB)
      ===================================================== */
   const DB = 'remember-all', enc = new TextEncoder(), dec = new TextDecoder();
-  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const b64 = (buf) => { const u = new Uint8Array(buf); let out = ''; for (let i = 0; i < u.length; i += 0x8000) out += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(out); };
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   function idb() {
     return new Promise((res, rej) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
@@ -438,6 +438,7 @@
     const parties = [...new Set(D.pays.map((p) => p.party).filter(Boolean))].sort();
     const nextCheck = (() => { const n = D.pays.filter((p) => p.method === 'check' && p.dir === 'out' && /^\d+$/.test(p.checkNo || '')).map((p) => +p.checkNo); return n.length ? String(Math.max(...n) + 1) : ''; })();
     let pics = (r.photos || []).filter((x) => D.photos[x]).map((x) => ({ id: x, data: D.photos[x].data, old: true }));
+    let picWork = Promise.resolve();
     const body = document.createElement('div');
     body.innerHTML = `<div class="segs">
         <div class="seg" data-name="dir"><button type="button" data-v="out">⬆ I paid</button><button type="button" data-v="in">⬇ I received</button></div>
@@ -465,7 +466,13 @@
       const d = e.target.closest('[data-ph-del]'); if (d) { pics.splice(+d.dataset.phDel, 1); paintPics(); return; }
       if (e.target.closest('[data-ph-add]')) {
         const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
-        inp.onchange = async () => { for (const f of [...(inp.files || [])].slice(0, 4)) { try { pics.push({ id: uid(), data: await shrinkPhoto(f) }); } catch (x) { toast(x.message, 'err'); } } paintPics(); };
+        inp.onchange = () => {
+          const files = [...(inp.files || [])].slice(0, 4); if (!files.length) return;
+          const note = body.querySelector('[data-ph-add]'); note.disabled = true; note.textContent = '⏳ Adding photo…';
+          picWork = picWork.then(async () => { for (const f of files) { try { pics.push({ id: uid(), data: await shrinkPhoto(f) }); } catch (x) { toast(x.message || 'That picture couldn’t be added.', 'err'); } } paintPics(); })
+            .finally(() => { note.disabled = false; note.textContent = '📷 Add photo of the check / receipt'; });
+        };
+        document.body.appendChild(inp); inp.style.display = 'none'; setTimeout(() => inp.remove(), 60000);
         inp.click();
       }
     });
@@ -484,12 +491,16 @@
     const ok = await modal({ title: rec ? 'Edit payment' : r.billId ? '💵 Pay a bill' : '💵 Log a payment', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' },
       { label: rec ? 'Save' : 'Save payment', cls: 'btn-primary', validate: (b) => { const a = b.querySelector('[name=amount]'); const n = num(a.value); if (n === null || n <= 0) { a.focus(); return false; } return true; } }] });
     if (!ok) return null;
+    await picWork; // a photo still being prepared is included
     const f = (n) => body.querySelector(`[name="${n}"]`).value.trim();
     let chk = st.method === 'check' ? f('checkNo') : '';
     if (st.method === 'check' && !chk && st.dir === 'out' && !rec) chk = nextCheck;
     // photos: save new ones, forget removed ones
     const keep = new Set(pics.map((p) => p.id)), removed = (r.photos || []).filter((x) => !keep.has(x));
-    for (const p of pics.filter((x) => !x.old)) { await savePhoto({ id: p.id, payId: r.id, data: p.data, updatedAt: Date.now() }); D.dirty[p.id] = 1; delete D.gone[p.id]; }
+    for (const p of pics.filter((x) => !x.old)) {
+      try { await savePhoto({ id: p.id, payId: r.id, data: p.data, updatedAt: Date.now() }); D.dirty[p.id] = 1; delete D.gone[p.id]; }
+      catch (x) { pics = pics.filter((y) => y !== p); toast('The payment was saved, but a photo couldn’t be: ' + (x.message || x), 'err'); }
+    }
     if (removed.length) { removed.forEach((x) => { delete D.photos[x]; kvDel('ph:' + x).catch(() => {}); D.gone[x] = Date.now(); D.dirty[x] = 1; }); }
     Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, memo: f('memo'), cat: f('cat') === '__new' ? '' : f('cat'), photos: pics.map((p) => p.id) });
     keepScope(r.scope); upsert('pays', r);
