@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.11.30m';
+  const APP_VERSION = '2026.11.30o';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -672,27 +672,30 @@
     if ($('#home-due')) {
       const tScopes = scopesFor(ui.tMode), many = tScopes.length > 1;
       const dueList = (sc) => {
-        const open = sortTodos(D.todos.filter((r) => !r.done).filter(inScope(sc))), next = open.slice(0, many ? 4 : 6);
-        return (sc ? scopeHead(sc, ` <i class="pill">${open.length}</i>`) : '') + (next.length ? next.map(miniRow).join('') : '<p class="muted small">Nothing to remember — the smoke is calm. ✨</p>');
+        const C = showCfg(), td = today();
+        const keep = (r) => C.dueWhat === 'all' ? true : C.dueWhat === 'dated' ? !!r.due : C.dueWhat === 'urgent' ? ['overdue', 'today'].includes(bucket(r))
+          : !!r.due && (bucket(r) === 'overdue' || r.due <= addDays(td, C.dueWhat === 'month' ? 30 : 7));
+        const open = sortTodos(D.todos.filter((r) => !r.done).filter(inScope(sc)).filter(keep));
+        return (sc ? scopeHead(sc, ` <i class="pill">${open.length}</i>`) : '') + (open.length ? limited('due-' + (sc || 'all'), open, C.due, miniRow) : '<p class="muted small">Nothing to remember — the smoke is calm. ✨</p>');
       };
       $('#home-due').innerHTML = `<div class="card-head"><h3>✅ Coming up</h3>${L.hidden.includes('todo') ? '' : '<button type="button" class="linklike small" data-go="todo">See all</button>'}</div>${tScopes.map(dueList).join('')}`;
     }
     if ($('#home-pays')) {
       const pScopes = scopesFor(ui.pMode), pmany = pScopes.length > 1;
       const payList = (sc) => {
-        const Lp = [...D.pays].filter(inScope(sc)).sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0)), recent = Lp.slice(0, pmany ? 4 : 6);
+        const Lp = [...D.pays].filter(inScope(sc)).sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0)), recent = Lp;
         const mo = mp.filter(inScope(sc));
         return (sc ? scopeHead(sc, ` <span class="muted small">this month −${money(sum(mo.filter((p) => p.dir !== 'in')))} · +${money(sum(mo.filter((p) => p.dir === 'in')))}</span>`) : '')
-          + (recent.length ? recent.map((p) => `<div class="mini"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><span class="t" data-pedit="${esc(p.id)}">${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</span><em>${esc(fmtDate(p.date))}</em><b class="${p.dir === 'in' ? 'pos' : 'neg'}">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b></div>`).join('')
+          + (recent.length ? limited('pays-' + (sc || 'all'), recent, showCfg().pays, (p) => `<div class="mini"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><span class="t" data-pedit="${esc(p.id)}">${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</span><em>${esc(fmtDate(p.date))}</em>${photoThumb(p, 'ph-mini sm')}<b class="${p.dir === 'in' ? 'pos' : 'neg'}">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b></div>`)
             : '<p class="muted small">No payments yet.</p>');
       };
       $('#home-pays').innerHTML = `<div class="card-head"><h3>💵 Recent payments</h3>${L.hidden.includes('pay') ? '' : '<button type="button" class="linklike small" data-go="pay">See all</button>'}</div>${pScopes.map(payList).join('')}`;
     }
     if ($('#home-events')) {
-      const ev = eventsSoon(60).slice(0, 7);
+      const C = showCfg(), evAll = eventsSoon(+C.evDays || 60);
       $('#home-events').innerHTML = `<div class="card-head"><h3>🎉 Holidays & birthdays</h3><button type="button" class="linklike small" data-new-bday="birthday">＋ Birthday</button></div>
-        ${ev.length ? ev.map((e) => { const n = daysBetween(today(), e.d); return `<div class="mini ev"><span class="ev-i">${e.icon}</span><span class="t"${e.id ? ` data-edit="${esc(e.id)}"` : ''}>${esc(e.name)}${e.note ? `<small class="muted"> · ${esc(e.note)}</small>` : ''}</span><em>${n === 0 ? '<b>Today!</b>' : n === 1 ? 'Tomorrow' : `in ${n} days`}</em>${e.hol ? `<button type="button" class="ic" data-hol-remind="${e.hol}|${e.d}" title="Add a reminder for this" aria-label="Add a reminder">🔔</button>` : ''}</div>`; }).join('')
-          : '<p class="muted small">Nothing in the next two months.</p>'}`;
+        ${evAll.length ? limited('events', evAll, C.events, (e) => { const n = daysBetween(today(), e.d); return `<div class="mini ev"><span class="ev-i">${e.icon}</span><span class="t"${e.id ? ` data-edit="${esc(e.id)}"` : ''}>${esc(e.name)}${e.note ? `<small class="muted"> · ${esc(e.note)}</small>` : ''}</span><em>${n === 0 ? '<b>Today!</b>' : n === 1 ? 'Tomorrow' : `in ${n} days`}</em>${e.hol ? `<button type="button" class="ic" data-hol-remind="${e.hol}|${e.d}" title="Add a reminder for this" aria-label="Add a reminder">🔔</button>` : ''}</div>`; })
+          : `<p class="muted small">Nothing in the next ${+C.evDays || 60} days.</p>`}`;
     }
     if ($('#home-month')) {
       const row = (sc) => { const x = mp.filter(inScope(sc)), o = sum(x.filter((p) => p.dir !== 'in')), i = sum(x.filter((p) => p.dir === 'in'));
@@ -700,6 +703,20 @@
       $('#home-month').innerHTML = `<div class="card-head"><h3>📊 ${new Date().toLocaleDateString(undefined, { month: 'long' })} money</h3><span class="muted small">paid · received · net</span></div>${row('business')}${row('personal')}${row(null)}`;
     }
   }
+  // how many items each list shows (0 = all) — Settings → 📋 What lists show
+  const SHOWDEF = { due: 0, dueWhat: 'all', mini: 0, pays: 6, events: 0, evDays: 60, bills: 0, thumbs: true };
+  const showCfg = () => ({ ...SHOWDEF, ...((layout().show) || {}) });
+  /** cut a list to n items with a "+N more" button that shows the rest (and "Show fewer" to fold it back) */
+  function limited(key, arr, n, render) {
+    const open = (ui.expand || {})[key];
+    if (!n || arr.length <= n) return arr.map(render).join('');
+    if (open) return arr.map(render).join('') + `<button type="button" class="linklike small more-btn" data-collapse="${key}">Show fewer</button>`;
+    return arr.slice(0, n).map(render).join('') + `<button type="button" class="linklike small more-btn" data-expand="${key}">+${arr.length - n} more — show all</button>`;
+  }
+  const photoThumb = (p, cls = 'ph-mini') => {
+    const ids = (p.photos || []).filter((x) => D.photos[x]); if (!ids.length || !showCfg().thumbs) return (p.photos || []).length ? `<button type="button" class="ic" data-photos="${esc(p.id)}" title="See photo" aria-label="See photo">📎</button>` : '';
+    return `<button type="button" class="${cls}" data-photos="${esc(p.id)}" title="See photo${ids.length > 1 ? 's' : ''}" aria-label="See photo of this payment"><img src="${D.photos[ids[0]].data}" alt="" loading="lazy">${ids.length > 1 ? `<i>${ids.length}</i>` : ''}</button>`;
+  };
   const miniRow = (r) => `<div class="mini b-${bucket(r)}"><button type="button" class="check${r.bill ? ' bill' : ''}" data-done="${esc(r.id)}" aria-label="${r.bill ? 'Pay this bill' : 'Mark done'}" title="${r.bill ? 'Pay' : 'Done'}">${r.bill ? '$' : ''}</button><span class="t" data-edit="${esc(r.id)}">${r.star ? '⭐ ' : ''}${esc(showTitle(r))}</span><em>${esc(fmtDue(r) || 'Anytime')}</em></div>`;
   // weekday names starting on Sunday (0) or Monday (1)
   const dowNames = (ws, len = 'short') => [...Array(7)].map((_, i) => new Date(2026, 10, 29 + ws + i).toLocaleDateString(undefined, { weekday: len }));
@@ -723,7 +740,7 @@
       <div class="mini-day"><div class="card-head"><b>${esc(dayWord(sel))}${dayWord(sel) === fmtDate(sel) ? '' : ' · ' + esc(fmtDate(sel))}</b>
         <span class="set-row"><button type="button" class="linklike small" data-mini-add>＋ Reminder</button>${L.hidden.includes('cal') ? '' : ' <button type="button" class="linklike small" data-mini-open>Open calendar</button>'}</span></div>
         ${(hol[sel] || []).map((h) => `<div class="mini ev"><span class="ev-i">${h.icon}</span><span class="t">${esc(holName(h))}</span><button type="button" class="ic" data-hol-remind="${h.k}|${h.d}" title="Add a reminder for this" aria-label="Add a reminder">🔔</button></div>`).join('')}
-        ${items.length ? items.slice(0, 4).map(miniRow).join('') + (items.length > 4 ? `<p class="muted small">+${items.length - 4} more</p>` : '') : (hol[sel] ? '' : '<p class="muted small">Nothing on this day.</p>')}</div>`;
+        ${items.length ? limited('mini-' + sel, items, showCfg().mini, miniRow) : (hol[sel] ? '' : '<p class="muted small">Nothing on this day.</p>')}</div>`;
   }
 
   /* ---------- TO DO ---------- */
@@ -804,7 +821,7 @@
     const m = METHODS[p.method] || METHODS.other, sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length;
     return `<div class="row ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="${m[1]}">${m[0]}</span>
       <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
-      ${ph ? `<button type="button" class="ic" data-photos="${esc(p.id)}" title="See photo${ph > 1 ? 's' : ''}" aria-label="See photos">📎${ph > 1 ? ph : ''}</button>` : ''}
+      ${ph ? photoThumb(p) : ''}
       <b class="amt">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b>
       <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
   }
@@ -830,7 +847,7 @@
     const any = scopes.some((sc) => filteredPays(sc).length);
     const bills = sortTodos(D.todos.filter((r) => r.bill && !r.done).filter(inScope(ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : null)));
     const billCard = bills.length ? `<div class="card bills" id="payBills"><div class="card-head"><h3>🔁 Bills to pay</h3><span class="muted small">Tap Pay to log it — check number filled in for you</span></div>
-      ${bills.slice(0, 8).map((r) => `<div class="mini b-${bucket(r)}"><span class="t" data-edit="${esc(r.id)}">${esc(r.title)}${r.bill.party ? ` <span class="muted small">to ${esc(r.bill.party)}</span>` : ''}</span><em>${esc(fmtDue(r) || 'Anytime')}</em><b>${r.bill.amount ? money(r.bill.amount) : ''}</b><button type="button" class="btn btn-sm btn-primary" data-done="${esc(r.id)}">Pay</button></div>`).join('')}</div>` : '';
+      ${limited('bills', bills, showCfg().bills, (r) => `<div class="mini b-${bucket(r)}"><span class="t" data-edit="${esc(r.id)}">${esc(r.title)}${r.bill.party ? ` <span class="muted small">to ${esc(r.bill.party)}</span>` : ''}</span><em>${esc(fmtDue(r) || 'Anytime')}</em><b>${r.bill.amount ? money(r.bill.amount) : ''}</b><button type="button" class="btn btn-sm btn-primary" data-done="${esc(r.id)}">Pay</button></div>`)}</div>` : '';
     const catOpts = [['all', 'Any category'], ...cats().map((c) => [c, c]), ['-', 'No category']];
     box.innerHTML = `${billCard}<div class="card" id="payMain"><div class="tools">
         <div class="addrow"><button class="btn btn-primary" type="button" data-new-pay="out">⬆ I paid…</button><button class="btn" type="button" data-new-pay="in">⬇ I received…</button><button class="btn" type="button" data-new-bill>🔁 New bill</button>
@@ -1149,6 +1166,22 @@
   }
 
 
+  function showCard() {
+    const C = showCfg();
+    const sel = (k, opts) => `<select data-show-cfg="${k}">${opts.map(([v, l]) => `<option value="${v}"${String(C[k]) === String(v) ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+    const N = (extra = []) => [[0, 'All'], ...extra, [3, '3'], [5, '5'], [10, '10'], [20, '20'], [50, '50']];
+    return `<h3>📋 What lists show</h3><p class="muted small">Choose how many items each list shows. When a list is cut short, tap “+N more” to see the rest. Shared with your other devices.</p>
+      <div class="show-grid">
+        <label class="field"><span>✅ Home · Coming up — how many</span>${sel('due', N())}</label>
+        <label class="field"><span>✅ Home · Coming up — what to include</span>${sel('dueWhat', [['all', 'Everything not done (dated and anytime)'], ['dated', 'Only reminders with a date'], ['month', 'Overdue + the next 30 days'], ['week', 'Overdue + the next 7 days'], ['urgent', 'Only overdue and today']])}</label>
+        <label class="field"><span>📅 Home · Mini calendar day list</span>${sel('mini', N())}</label>
+        <label class="field"><span>💵 Home · Recent payments</span>${sel('pays', N([[6, '6']]))}</label>
+        <label class="field"><span>🎉 Home · Holidays & birthdays — how many</span>${sel('events', N([[7, '7']]))}</label>
+        <label class="field"><span>🎉 Home · Holidays & birthdays — how far ahead</span>${sel('evDays', [[30, '30 days'], [60, '60 days'], [90, '3 months'], [180, '6 months'], [366, '1 year']])}</label>
+        <label class="field"><span>🔁 Payments · Bills to pay</span>${sel('bills', N([[8, '8']]))}</label>
+        <label class="field tog show-tog"><input type="checkbox" data-show-cfg="thumbs" ${C.thumbs ? 'checked' : ''}> 🖼️ Show check / receipt pictures in payment lists</label>
+      </div>`;
+  }
   function customizeCard() {
     const L = layout();
     const row = (list, k, label, icon, opts = {}) => `<div class="ord-row${opts.locked ? ' locked' : ''}" ${opts.locked ? '' : `draggable="true" data-drag="${list}" data-key="${k}"`}>
@@ -1161,6 +1194,7 @@
       <h4>Color</h4><div class="swatches">${Object.entries(ACCENTS).map(([k, a]) => `<button type="button" class="swatch${L.accent === k ? ' on' : ''}" data-accent="${k}" style="--c:${a[3]};--c2:${a[1]}" title="${a[0]}"><i></i>${a[0]}</button>`).join('')}</div>
       <div class="cust-grid"><div><h4>Glass ball on Home</h4>${seg('ball', L.ball, [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']], 'cust')}</div>
       <div><h4>Weeks start on</h4>${seg('week', String(L.week), [['0', dowNames(0, 'long')[0]], ['1', dowNames(1, 'long')[0]]], 'cust')}</div>
+      <div><h4>Ball sounds <span class="muted small" style="text-transform:none">(this device only)</span></h4><div class="seg">${[['off', '🔇 Off'], ['quiet', '🔉 Quiet'], ['normal', '🔊 Normal']].map(([v, l]) => `<button type="button" data-snd="${v}" class="${(window.Sound ? Sound.level() : 'normal') === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
       <div><h4>Text size <span class="muted small" style="text-transform:none">(this device only)</span></h4><div class="seg" data-zoom-seg>${[['s', 'Small'], ['m', 'Normal'], ['l', 'Large'], ['xl', 'Extra large']].map(([v, l]) => `<button type="button" data-zoom="${v}" class="${zoomKey() === v ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
       <h4>Sizes</h4><p class="muted small">Every box has a handle in its bottom-right corner ◢ — drag it to make the box taller or shorter (double-tap it to undo). On Home, ⇤⇥ in a box’s top corner switches it between half and full width.</p>
       <div class="set-row" style="margin-top:10px"><button type="button" class="btn btn-sm" data-sizes-reset>Reset all box sizes</button><button type="button" class="btn btn-sm" data-cust-reset>Reset to the original look</button></div>`;
@@ -1178,6 +1212,7 @@
     const box = $('#view-settings'), last = (() => { try { return localStorage.getItem('ra.lastBackup'); } catch (_) { return null; } })();
     box.innerHTML = `
       <div class="card set-card" id="custCard">${customizeCard()}</div>
+      <div class="card set-card" id="showCard">${showCard()}</div>
       <div class="card set-card" id="holCard">${holidayCard()}</div>
       <div class="card set-card" id="catCard"><h3>🏷️ Categories</h3><p class="muted small">Used for reminders and payments, and for the totals in Payments and the year report.</p>
         <div class="cat-edit">${cats().map((c, i) => `<span class="cat-e"><input value="${esc(c)}" data-cat-ren="${i}" aria-label="Category name"><button type="button" class="ic x" data-cat-del="${i}" title="Remove" aria-label="Remove ${esc(c)}">✕</button></span>`).join('')}</div>
@@ -1339,11 +1374,14 @@
       if ((b = t.closest('[data-new-bday]'))) { todoDialog(null, { special: b.dataset.newBday, scope: 'personal', lead: 3 }); return; }
       if ((b = t.closest('[data-hol-remind]'))) { const [k, d] = b.dataset.holRemind.split('|'), h = window.Joy && (holConfigure(), Joy.list.find((x) => x.k === k)); todoDialog(null, { title: h ? `${h.icon} ${h.name}` : 'Holiday', due: d, scope: 'personal', lead: 7, cat: 'Gifts' }); return; }
       if (t.closest('[data-report]')) { reportDialog(); return; }
+      if ((b = t.closest('[data-expand]'))) { ui.expand = { ...(ui.expand || {}), [b.dataset.expand]: true }; saveUi(); refresh(); return; }
+      if ((b = t.closest('[data-collapse]'))) { const x = { ...(ui.expand || {}) }; delete x[b.dataset.collapse]; ui.expand = x; saveUi(); refresh(); return; }
       if ((b = t.closest('[data-hol-edit]'))) { holidayDialog(b.dataset.holEdit || null); return; }
       if ((b = t.closest('[data-hol-del]'))) { const k = b.dataset.holDel, c = D.cfg || {}, h = (c.holCustom || []).find((x) => x.k === k); if (!h) return;
         confirmBox('Delete this holiday?', `“${esc(h.name)}” is removed from your calendars.`, 'Delete', true).then((ok) => { if (!ok) return; setCfg({ holCustom: (c.holCustom || []).filter((x) => x.k !== k) }); holSig = ''; startFx(); refresh(); toast('Holiday deleted', 'ok'); }); return; }
       if ((b = t.closest('[data-cat-pick]'))) { ui.pCat = b.dataset.catPick; saveUi(); refresh(); return; }
       if (t.closest('#btnSearch')) { searchDialog(); return; }
+      if ((b = t.closest('[data-snd]'))) { try { localStorage.setItem('ra.sound', b.dataset.snd); } catch (_) { /* ignore */ } $$('[data-snd]').forEach((x) => x.classList.toggle('on', x === b)); if (window.Sound && b.dataset.snd !== 'off') { Sound.shake(); setTimeout(Sound.whoosh, 650); } return; }
       if ((b = t.closest('[data-zoom]'))) { try { localStorage.setItem('ra.zoom', b.dataset.zoom); } catch (_) { /* ignore */ } applyZoom(); const h = $('#view-home'); if (h) delete h.dataset.sig; refresh(); return; }
       if ((b = t.closest('[data-cat-del]'))) { const L = [...cats()]; const name = L[+b.dataset.catDel]; confirmBox('Remove category?', `“${esc(name)}” is removed from the list. Reminders and payments that use it keep their label.`, 'Remove').then((ok) => { if (ok) { L.splice(+b.dataset.catDel, 1); setCfg({ cats: L }); renderSettings(); } }); return; }
       if (t.closest('[data-cat-add]')) { const i = $('#catNew'), v = i.value.trim(); if (v && !cats().includes(v)) { setCfg({ cats: [...cats(), v] }); renderSettings(); } return; }
@@ -1359,7 +1397,8 @@
       if ((b = t.closest('[data-shake]'))) {
         b.classList.remove('shake', 'flare'); void b.offsetWidth; b.classList.add('shake', 'flare');
         const o = Orb.mount(b, ballSize(), 'hot'); setTimeout(() => { o.mood = mood(); }, 1600);
-        setTimeout(rememberDialog, 650); return;
+        if (window.Sound) Sound.shake();
+        setTimeout(() => { if (window.Sound) Sound.whoosh(); rememberDialog(); }, 650); return;
       }
       if ((b = t.closest('[data-wide]'))) { const L = layout(), w = new Set(L.homeWide || ['hero']); if (w.has(b.dataset.wide)) w.delete(b.dataset.wide); else w.add(b.dataset.wide); setLayout({ homeWide: [...w] }); return; }
       if (t.closest('[data-sizes-reset]')) { saveSizes({}); refresh(); toast('All sizes reset', 'ok'); return; }
@@ -1386,6 +1425,7 @@
       if (t.matches('[data-show-done]')) { ui.showDone = t.checked; saveUi(); refresh(); }
       if (t.matches('[data-sel]')) { ui[t.dataset.sel] = t.value; saveUi(); refresh(); }
       if (t.matches('[data-cal-pays]')) { ui.calPays = t.checked; saveUi(); refresh(); }
+      if (t.matches('[data-show-cfg]')) { const k = t.dataset.showCfg, v = t.type === 'checkbox' ? t.checked : /^\d+$/.test(t.value) ? +t.value : t.value; setLayout({ show: { ...showCfg(), [k]: v } }); toast('Saved', 'ok'); }
       if (t.matches('[data-step]')) { const [id, i] = t.dataset.step.split('|'), r = D.todos.find((x) => x.id === id); if (r) { const c = clone(r); c.steps[+i].done = t.checked; upsert('todos', c); if (c.steps.every((x) => x.done)) toast('All steps done — tick the reminder when you’re finished ✓', 'ok'); } }
       if (t.matches('[data-cfg]')) { setCfg({ [t.dataset.cfg]: t.checked }); startFx(); refresh(); }
       if (t.matches('[data-hol]')) { const set = new Set(holHidden()); if (t.checked) set.delete(t.dataset.hol); else set.add(t.dataset.hol); setCfg({ holHidden: [...set] }); startFx(); const row = t.closest('.hol-row'); if (row) row.classList.toggle('off', !t.checked); }
