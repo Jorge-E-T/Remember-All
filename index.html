@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Remember-All</title>
+  <meta name="description" content="Reminders and a check & cash payments log, kept in a glass ball of red smoke.">
+  <meta name="theme-color" content="#1b0f12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Remember-All">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/styles.css">
+  <script>try { const t = localStorage.getItem('ra.theme'); if (t) document.documentElement.dataset.theme = t; } catch (_) {}</script>
+</head>
+<body>
+  <!-- LOCK SCREEN -->
+  <div id="lock" class="lock">
+    <form id="lockForm" class="lock-box" autocomplete="off">
+      <div id="lockOrb" class="lock-orb"></div>
+      <h1 class="brand">Remember-All</h1>
+      <p class="muted" id="lockMsg">Enter your password.</p>
+      <label class="field"><span>Password</span><input type="password" id="lockPass" autocomplete="current-password" required></label>
+      <label class="field hidden" id="lockConfirmWrap"><span>Type it again</span><input type="password" id="lockConfirm" autocomplete="new-password"></label>
+      <p class="err" id="lockErr" role="alert"></p>
+      <button class="btn btn-primary btn-block" id="lockBtn" type="submit">Unlock</button>
+      <p class="muted small" id="lockNote"></p>
+    </form>
+  </div>
+
+  <!-- APP -->
+  <div id="app" class="hidden">
+    <header class="top">
+      <div class="brand-sm"><span class="top-orb" id="topOrb" data-go="home" title="Home"></span><span>Remember-All</span></div>
+      <div class="top-btns">
+        <button class="icon-btn" id="btnSearch" type="button" title="Search everything (Ctrl K)" aria-label="Search everything">🔍</button>
+        <button class="sync-pill hidden" id="gcalPill" type="button" title="Google Calendar"></button>
+        <button class="sync-pill hidden" id="syncPill" type="button" title="Cloud sync"></button>
+        <button class="icon-btn" id="btnTheme" type="button" title="Light / dark" aria-label="Switch light or dark">🌓</button>
+        <button class="icon-btn" id="btnLock" type="button" title="Lock now" aria-label="Lock">🔒</button>
+      </div>
+    </header>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-view="home" role="tab"><span>🔮</span>Home</button>
+      <button class="tab" data-view="todo" role="tab"><span>✅</span>To do <i class="pill hidden" id="pillTodo">0</i></button>
+      <button class="tab" data-view="cal" role="tab"><span>📅</span>Calendar</button>
+      <button class="tab" data-view="pay" role="tab"><span>💵</span>Payments</button>
+      <button class="tab" data-view="settings" role="tab"><span>⚙️</span>Settings</button>
+    </nav>
+    <main>
+      <section class="view active" id="view-home"></section>
+      <section class="view" id="view-todo"></section>
+      <section class="view" id="view-cal"></section>
+      <section class="view" id="view-pay"></section>
+      <section class="view" id="view-settings"></section>
+    </main>
+  </div>
+
+  <!-- dialog + toasts -->
+  <div id="modal" class="modal-wrap hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head"><h3 id="modalTitle"></h3><button class="icon-btn" id="modalClose" type="button" aria-label="Close">✕</button></div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFoot" class="modal-foot"></div>
+    </div>
+  </div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="js/orb.js" defer></script>
+  <script src="firebase-config.js" defer></script>
+  <script src="js/sync.js" defer></script>
+  <script src="js/voice.js" defer></script>
+  <script src="js/joy.js" defer></script>
+  <script src="js/gcal.js" defer></script>
+  <script src="js/app.js" defer></script>
+  <script>
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  </script>
+</body>
+</html>

@@ -1,0 +1,1403 @@
+/* =========================================================
+   Remember-All — reminders (to-dos) and a payments log
+   (checks / cash, paid or received) for business or personal.
+   • Offline-first: everything is kept on this device in
+     IndexedDB, encrypted with your password (AES-GCM, key
+     from PBKDF2).
+   • Optional cloud sync (js/sync.js) copies the already-
+     encrypted records between your devices through Firebase.
+   • Backups are plain .json files you download yourself.
+   ========================================================= */
+(function () {
+  'use strict';
+  const APP_VERSION = '2026.11.30i';
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+  /* =====================================================
+     SMALL HELPERS
+     ===================================================== */
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2));
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const round2 = (n) => Math.round((+n + Number.EPSILON) * 100) / 100;
+  const num = (v) => { const n = parseFloat(String(v ?? '').replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : null; };
+  const moneyFmt = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' });
+  const money = (n) => moneyFmt.format(+n || 0);
+  const pad = (n) => String(n).padStart(2, '0');
+  const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const today = () => toISO(new Date());
+  const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return toISO(d); };
+  const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 86400000);
+  const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+  const download = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); };
+
+  function toast(msg, kind = '', action) {
+    const el = document.createElement('div'); el.className = 'toast ' + kind;
+    el.innerHTML = `<span>${esc(msg)}</span>`;
+    if (action && action.label) { const b = document.createElement('button'); b.textContent = action.label; b.onclick = () => { action.fn(); el.remove(); }; el.appendChild(b); }
+    $('#toasts').appendChild(el);
+    setTimeout(() => el.remove(), (action && action.ms) || (action ? 7000 : 3200));
+  }
+  let modalResolve = null;
+  function modal({ title, body, buttons = [] }) {
+    return new Promise((resolve) => {
+      if (modalResolve) { const r = modalResolve; modalResolve = null; r(null); }
+      $('#modalTitle').textContent = title;
+      const old = $('#modalBody'), b = old.cloneNode(false); old.replaceWith(b);
+      if (typeof body === 'string') b.innerHTML = body; else if (body) b.appendChild(body);
+      const foot = $('#modalFoot'); foot.innerHTML = '';
+      buttons.forEach((x) => {
+        const el = document.createElement('button'); el.type = 'button'; el.className = 'btn ' + (x.cls || ''); el.textContent = x.label;
+        el.onclick = async () => {
+          if (x.validate) { const lbl = el.textContent; el.disabled = true; el.textContent = 'Working…'; let ok = false; try { ok = await x.validate(b); } finally { el.disabled = false; el.textContent = lbl; } if (!ok) return; }
+          closeModal(x.value === undefined ? true : typeof x.value === 'function' ? x.value(b) : x.value);
+        };
+        foot.appendChild(el);
+      });
+      $('#modal').classList.remove('hidden'); modalResolve = resolve;
+      setTimeout(() => { const f = $('input:not([type=checkbox]), select, textarea', b); if (f && matchMedia('(min-width: 641px)').matches) f.focus(); }, 30);
+    });
+  }
+  function closeModal(v) { $('#modal').classList.add('hidden'); const r = modalResolve; modalResolve = null; if (r) r(v); }
+  const confirmBox = (title, msg, ok = 'OK', danger = false) => modal({ title, body: `<p>${msg}</p>`, buttons: [{ label: 'Cancel', value: false, cls: 'btn-ghost' }, { label: ok, value: true, cls: danger ? 'btn-danger' : 'btn-primary' }] }).then((v) => v === true);
+
+  /* =====================================================
+     ENCRYPTED STORAGE (IndexedDB)
+     ===================================================== */
+  const DB = 'remember-all', enc = new TextEncoder(), dec = new TextDecoder();
+  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  function idb() {
+    return new Promise((res, rej) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  }
+  async function kvGet(k) { const d = await idb(); return new Promise((res, rej) => { const q = d.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+  async function kvSet(k, v) { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+  async function kvDel(k) { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').delete(k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+  async function kvKeys(prefix) { const d = await idb(); return new Promise((res, rej) => { const q = d.transaction('kv').objectStore('kv').getAllKeys(); q.onsuccess = () => res(q.result.filter((k) => String(k).startsWith(prefix))); q.onerror = () => rej(q.error); }); }
+  async function kvClear() { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').clear(); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+  async function deriveKey(pw, salt) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function seal(key, obj) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj))); return { iv: b64(iv), ct: b64(ct) }; }
+  async function open(key, box) { const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.ct)); return JSON.parse(dec.decode(pt)); }
+  async function makeMeta(pw) { const salt = crypto.getRandomValues(new Uint8Array(16)), key = await deriveKey(pw, salt); return { key, meta: { salt: b64(salt), check: await seal(key, 'ok'), created: Date.now() } }; }
+  async function tryMeta(pw, meta) { const key = await deriveKey(pw, unb64(meta.salt)); await open(key, meta.check); return key; }
+
+  let KEY = null;
+  // gone = ids deleted (with when), dirty = ids changed here that the cloud hasn't got yet
+  const D = { todos: [], pays: [], gone: {}, dirty: {}, cfg: null, photos: {}, prefs: { autoLock: 15 } };
+  let saving = Promise.resolve();
+  const persistNow = () => { if (!KEY) return saving; const { photos, ...rest } = D, snap = clone(rest), k = KEY; saving = saving.then(async () => kvSet('data', await seal(k, snap))).catch((e) => toast('Could not save: ' + e.message, 'err')); return saving; };
+  const persist = debounce(persistNow, 200);
+  function loadInto(d) { D.todos = d.todos || []; D.pays = d.pays || []; D.gone = d.gone || {}; D.dirty = d.dirty || {}; D.cfg = d.cfg || null; D.photos = {}; D.prefs = { autoLock: 15, ...(d.prefs || {}) }; }
+
+  /* =====================================================
+     LOCK SCREEN
+     ===================================================== */
+  let mode = 'unlock';
+  async function showLock() {
+    if (window.Sync) Sync.stop();
+    KEY = null; loadInto({});
+    $('#app').classList.add('hidden'); $('#lock').classList.remove('hidden'); closeModal(null);
+    $('#lockPass').value = ''; $('#lockConfirm').value = ''; $('#lockErr').textContent = '';
+    const meta = await kvGet('meta').catch(() => null);
+    mode = meta ? 'unlock' : 'setup';
+    $('#lockConfirmWrap').classList.toggle('hidden', mode !== 'setup');
+    $('#lockConfirm').required = mode === 'setup';
+    $('#lockMsg').textContent = mode === 'setup' ? 'Welcome! Choose a password to lock your reminders and payments.' : 'Enter your password.';
+    $('#lockBtn').textContent = mode === 'setup' ? 'Create & open' : 'Unlock';
+    $('#lockNote').innerHTML = mode === 'setup'
+      ? 'Write the password down — it can’t be recovered.' + (window.Sync && Sync.available() ? '<br><button type="button" class="btn btn-block lock-join" id="btnJoin">☁️ I already use Remember-All on another device</button>' : '')
+      : '<button type="button" class="linklike" id="btnForgot">Forgot password?</button>';
+    Orb.mount($('#lockOrb'), 150, 'calm');
+    setTimeout(() => $('#lockPass').focus(), 50);
+  }
+  $('#lockForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pw = $('#lockPass').value, btn = $('#lockBtn');
+    $('#lockErr').textContent = '';
+    if (mode === 'setup') {
+      if (pw.length < 4) { $('#lockErr').textContent = 'Use at least 4 characters.'; return; }
+      if (pw !== $('#lockConfirm').value) { $('#lockErr').textContent = 'The two passwords don’t match.'; return; }
+      btn.disabled = true;
+      try {
+        const m = await makeMeta(pw); KEY = m.key;
+        await kvSet('meta', m.meta); await kvSet('data', await seal(KEY, D));
+        enterApp(true);
+      } catch (err) { $('#lockErr').textContent = 'Could not set up: ' + err.message; }
+      btn.disabled = false; return;
+    }
+    btn.disabled = true; btn.textContent = 'Opening…';
+    try {
+      const k = await tryMeta(pw, await kvGet('meta')); KEY = k;
+      const box = await kvGet('data'); loadInto(box ? await open(KEY, box) : {});
+      await loadPhotos();
+      enterApp(false);
+    } catch (_) { $('#lockErr').textContent = 'Wrong password. Try again.'; $('#lockPass').select(); }
+    btn.disabled = false; btn.textContent = 'Unlock';
+  });
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('#btnJoin')) { Sync.joinFlow(); return; }
+    if (!e.target.closest('#btnForgot')) return;
+    const body = `<p>Without the password nothing can be opened — not even by the developer.</p>
+      <p>You can <b>erase everything on this device</b> and start fresh. If you use cloud sync, choose <b>“I already use Remember-All on another device”</b> afterwards and type the password you use there. Otherwise use <b>Settings → Restore</b> with a backup file.</p>
+      <label class="field"><span>Type ERASE to confirm</span><input id="eraseIn" autocomplete="off"></label>`;
+    const ok = await modal({ title: 'Forgot your password?', body, buttons: [{ label: 'Cancel', value: false, cls: 'btn-ghost' }, { label: 'Erase this device', cls: 'btn-danger', validate: (b) => $('#eraseIn', b).value.trim().toUpperCase() === 'ERASE' }] });
+    if (!ok) return;
+    await kvClear(); toast('Erased. Choose a new password, or join from another device.', 'ok'); showLock();
+  });
+  // photos (checks, receipts) are stored and synced one by one, so the main list stays small and quick
+  async function loadPhotos() {
+    D.photos = {};
+    for (const k of await kvKeys('ph:').catch(() => [])) { try { const r = await open(KEY, await kvGet(k)); if (r && r.id) D.photos[r.id] = r; } catch (_) { /* ignore */ } }
+  }
+  async function savePhoto(rec) { D.photos[rec.id] = rec; if (KEY) await kvSet('ph:' + rec.id, await seal(KEY, rec)); }
+  async function resealPhotos() { for (const p of Object.values(D.photos)) await kvSet('ph:' + p.id, await seal(KEY, p)); }
+  function enterApp(first) {
+    $('#lock').classList.add('hidden'); $('#app').classList.remove('hidden');
+    lastAct = Date.now();
+    let v = 'home'; try { v = sessionStorage.getItem('ra.view') || 'home'; } catch (_) { /* ignore */ }
+    show(v);
+    if (first) toast('All set! Add your first reminder 🔮', 'ok');
+    else nudge();
+    if (window.Sync) Sync.start();
+    if (window.GCal) GCal.kick();
+    startFx();
+    // home-screen shortcuts: ?do=todo / pay / say / saypay / search
+    const act = new URLSearchParams(location.search).get('do');
+    if (act) {
+      history.replaceState(null, '', location.pathname);
+      setTimeout(() => { if (act === 'todo') todoDialog(null); else if (act === 'pay') payDialog(null, 'out'); else if (act === 'say') todoDialog(null, {}, true); else if (act === 'saypay') payDialog(null, 'out', undefined, undefined, true); else if (act === 'search') searchDialog(); else if (act === 'bday') todoDialog(null, { special: 'birthday', scope: 'personal', lead: 3 }); }, 400);
+    }
+  }
+  // text size is chosen per device (phone and computer can differ)
+  const ZOOMS = { s: 0.92, m: 1, l: 1.12, xl: 1.25 };
+  const zoomKey = () => { try { return localStorage.getItem('ra.zoom') || 'm'; } catch (_) { return 'm'; } };
+  function applyZoom() { document.body.style.zoom = ZOOMS[zoomKey()] === 1 ? '' : String(ZOOMS[zoomKey()] || 1); }
+  applyZoom();
+  // auto-lock after inactivity
+  let lastAct = Date.now();
+  ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((ev) => addEventListener(ev, () => { lastAct = Date.now(); }, { passive: true }));
+  setInterval(() => { const m = +D.prefs.autoLock || 0; if (KEY && m && Date.now() - lastAct > m * 60000) { showLock(); toast('Locked after inactivity'); } }, 20000);
+
+  /* =====================================================
+     DATA
+     ===================================================== */
+  const SCOPES = { business: ['💼', 'Business'], personal: ['🏠', 'Personal'] };
+  const METHODS = { check: ['🧾', 'Check'], cash: ['💵', 'Cash'], other: ['💳', 'Other'] };
+  const REPEATS = { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', monthly: 'Every month', yearly: 'Every year' };
+  const kick = () => { if (window.Sync) Sync.kick(); if (window.GCal) GCal.kick(); };
+  // settings shared by all your devices (Google Calendar choices) — synced like a record
+  function setCfg(patch) { D.cfg = { ...(D.cfg || {}), ...patch, id: 'cfg', updatedAt: Math.max(Date.now(), ((D.cfg || {}).updatedAt || 0) + 1) }; D.dirty.cfg = 1; persist(); if (window.Sync) Sync.kick(); }
+  function upsert(list, rec) {
+    rec.updatedAt = Math.max(Date.now(), (rec.updatedAt || 0) + 1);
+    const L = D[list], i = L.findIndex((x) => x.id === rec.id); if (i >= 0) L[i] = rec; else L.push(rec);
+    delete D.gone[rec.id]; D.dirty[rec.id] = 1; persist(); refresh(); kick();
+  }
+  function dropIds(ids) { // delete several records (and remember they were deleted, for the other devices)
+    ids = [...ids]; D.pays.filter((p) => ids.includes(p.id)).forEach((p) => (p.photos || []).forEach((x) => ids.push(x)));
+    ids.forEach((id) => { if (D.photos[id]) { delete D.photos[id]; kvDel('ph:' + id).catch(() => {}); } });
+    const set = new Set(ids), now = Date.now();
+    ['todos', 'pays'].forEach((k) => { D[k] = D[k].filter((r) => !set.has(r.id)); });
+    ids.forEach((id) => { D.gone[id] = now; D.dirty[id] = 1; });
+    persist(); refresh(); kick();
+  }
+  function remove(list, rec, what) {
+    if (!D[list].some((x) => x.id === rec.id)) return;
+    const before = clone(rec); dropIds([rec.id]);
+    toast(`${what} deleted`, '', { label: 'Undo', fn: () => upsert(list, before) });
+  }
+  function nextDue(iso, rep) {
+    const d = new Date((iso || today()) + 'T12:00:00'), day = d.getDate();
+    if (rep === 'daily') d.setDate(day + 1);
+    else if (rep === 'weekly') d.setDate(day + 7);
+    else if (rep === 'monthly' || rep === 'yearly') {
+      d.setDate(1); if (rep === 'monthly') d.setMonth(d.getMonth() + 1); else d.setFullYear(d.getFullYear() + 1);
+      d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); // Jan 31 → Feb 28
+    }
+    return toISO(d);
+  }
+  // a to-do can have one date (due) or a date range (due = start, end = last day)
+  const endOf = (r) => (r.end && r.due && r.end > r.due ? r.end : r.due);
+  function bucket(r) {
+    if (r.done) return 'done';
+    if (!r.due) return 'nodate';
+    const td = today(), end = endOf(r);
+    if (end < td) return 'overdue';
+    if (r.due <= td) return 'today';
+    return r.due <= addDays(td, 7) ? 'week' : 'later';
+  }
+  const ORDER = { overdue: 0, today: 1, week: 2, later: 3, nodate: 4, done: 5 };
+  const sortTodos = (L) => L.sort((a, b) => (ORDER[bucket(a)] - ORDER[bucket(b)]) || ((b.star ? 1 : 0) - (a.star ? 1 : 0)) || String(a.due || '9').localeCompare(String(b.due || '9')) || String(a.time || '99').localeCompare(String(b.time || '99')) || (a.createdAt || 0) - (b.createdAt || 0));
+  function counts(L = D.todos) { const c = { overdue: 0, today: 0, week: 0, open: 0 }; L.forEach((r) => { const b = bucket(r); if (b in c) c[b]++; if (!r.done) c.open++; }); return c; }
+  const mood = () => { const c = counts(); return c.overdue ? 'hot' : c.today ? 'busy' : 'calm'; };
+  const fmtTime = (hm) => { if (!hm) return ''; const [h, m] = hm.split(':').map(Number); const d = new Date(); d.setHours(h, m || 0, 0, 0); return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); };
+  const fmtDate = (iso, withYear) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { weekday: withYear ? undefined : 'short', month: 'short', day: 'numeric', year: withYear || iso.slice(0, 4) !== today().slice(0, 4) ? 'numeric' : undefined });
+  const dayWord = (iso) => { const td = today(); return iso === td ? 'Today' : iso === addDays(td, 1) ? 'Tomorrow' : iso === addDays(td, -1) ? 'Yesterday' : fmtDate(iso); };
+  const fmtDue = (r) => {
+    if (!r.due) return '';
+    const end = endOf(r);
+    if (end !== r.due) {
+      const td = today(), left = daysBetween(td, end);
+      const tail = r.done ? '' : r.due <= td && end >= td ? (left === 0 ? ' · ends today' : ` · ${left} day${left === 1 ? '' : 's'} left`) : '';
+      return `${dayWord(r.due)} → ${dayWord(end)}${r.time ? ' · ' + fmtTime(r.time) : ''}${tail}`;
+    }
+    return dayWord(r.due) + (r.time ? ' · ' + fmtTime(r.time) : '');
+  };
+  const sum = (L) => round2(L.reduce((s, p) => s + (+p.amount || 0), 0));
+  const monthPays = () => D.pays.filter((p) => (p.date || '').slice(0, 7) === today().slice(0, 7));
+  const lastScope = () => { try { return localStorage.getItem('ra.scope') || 'business'; } catch (_) { return 'business'; } };
+  const keepScope = (s) => { try { localStorage.setItem('ra.scope', s); } catch (_) { /* ignore */ } };
+
+  // how a reminder's title is shown (birthdays get a cake and the age)
+  function showTitle(r) {
+    const y = r.born && r.due ? +r.due.slice(0, 4) - +r.born : 0;
+    if (r.special === 'birthday') return `🎂 ${r.title}${y > 0 ? ` (turns ${y})` : ''}`;
+    if (r.special === 'anniversary') return `💍 ${r.title}${y > 0 ? ` (${y} years)` : ''}`;
+    return r.title;
+  }
+  // birthdays and anniversaries never go "overdue" — they move on to next year by themselves
+  let rolledOn = '';
+  function rollSpecials() {
+    if (rolledOn === today()) return; rolledOn = today();
+    D.todos.filter((r) => r.special && !r.done && r.due && endOf(r) < today()).forEach((r) => {
+      const c = clone(r); let n = c.due; while (n < today()) n = nextDue(n, 'yearly'); c.due = n; c.end = ''; upsert('todos', c);
+    });
+  }
+  async function payBill(r) {
+    const b = r.bill || {};
+    const saved = await payDialog(null, 'out', r.scope, today(), false, { party: b.party || '', amount: b.amount || '', method: b.method || 'check', memo: b.memo || r.title, cat: r.cat || '', billId: r.id });
+    if (!saved) return;
+    const c = clone(r);
+    if (c.repeat && c.repeat !== 'none') { const len = c.end && c.due && c.end > c.due ? daysBetween(c.due, c.end) : 0; let n = nextDue(c.due || today(), c.repeat); while (addDays(n, len) < today()) n = nextDue(n, c.repeat); c.due = n; c.end = len ? addDays(n, len) : ''; c.lastDone = today(); }
+    else { c.done = true; c.doneAt = Date.now(); }
+    upsert('todos', c);
+    toast(c.done ? `Bill paid ✓` : `Bill paid ✓ — next one ${fmtDue(c)}`, 'ok');
+  }
+  function toggleDone(id) {
+    const r = D.todos.find((x) => x.id === id); if (!r) return;
+    if (r.bill && !r.done) { payBill(r); return; }
+    const before = clone(r), c = clone(r);
+    if (!c.done && c.repeat && c.repeat !== 'none') {
+      const len = c.end && c.due && c.end > c.due ? daysBetween(c.due, c.end) : 0;
+      let n = nextDue(c.due, c.repeat); while (addDays(n, len) < today()) n = nextDue(n, c.repeat);
+      c.due = n; c.end = len ? addDays(n, len) : ''; c.lastDone = today(); upsert('todos', c);
+      toast(`Done ✓ — next one ${fmtDue(c)}`, 'ok', { label: 'Undo', fn: () => upsert('todos', before) }); return;
+    }
+    c.done = !c.done; c.doneAt = c.done ? Date.now() : null; upsert('todos', c);
+    if (c.done) toast('Done ✓', 'ok', { label: 'Undo', fn: () => upsert('todos', before) });
+  }
+
+  /* =====================================================
+     DIALOGS
+     ===================================================== */
+  const DEF_CATS = ['Rent', 'Utilities', 'Phone & internet', 'Supplies', 'Inventory', 'Shipping', 'Groceries', 'Car', 'Medical', 'Insurance', 'Taxes', 'Gifts', 'Other'];
+  const cats = () => ((D.cfg && D.cfg.cats) || DEF_CATS);
+  const catSelect = (val) => `<select name="cat"><option value="">— none —</option>${[...new Set([...cats(), ...(val ? [val] : [])])].map((c) => `<option${c === val ? ' selected' : ''}>${esc(c)}</option>`).join('')}<option value="__new">＋ New category…</option></select>`;
+  function wireCat(body) {
+    const sel = body.querySelector('[name=cat]'); if (!sel) return;
+    sel.addEventListener('change', async () => {
+      if (sel.value !== '__new') return;
+      const name = (window.prompt('Name of the new category:') || '').trim();
+      if (!name) { sel.value = ''; return; }
+      if (!cats().includes(name)) setCfg({ cats: [...cats(), name] });
+      const o = document.createElement('option'); o.textContent = name; sel.insertBefore(o, sel.lastElementChild); sel.value = name;
+    });
+  }
+  // photos are shrunk on the phone before saving (about 100–300 KB each)
+  async function shrinkPhoto(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('That picture couldn’t be opened.')); i.src = url; });
+      const k = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      let d = c.toDataURL('image/jpeg', 0.72); if (d.length > 420000) d = c.toDataURL('image/jpeg', 0.5);
+      if (d.length > 520000) { const c2 = document.createElement('canvas'); c2.width = Math.round(c.width * 0.7); c2.height = Math.round(c.height * 0.7); c2.getContext('2d').drawImage(c, 0, 0, c2.width, c2.height); d = c2.toDataURL('image/jpeg', 0.6); }
+      return d;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function viewPhotos(ids, start = 0) {
+    const list = ids.map((x) => D.photos[x]).filter(Boolean); if (!list.length) { toast('The photo hasn’t arrived on this device yet.', 'err'); return; }
+    modal({ title: '📎 Photos', body: `<div class="ph-view">${list.map((p, i) => `<figure${i === start ? ' id="phStart"' : ''}><img src="${p.data}" alt="Photo ${i + 1}"><figcaption class="muted small">${esc(new Date(p.updatedAt || Date.now()).toLocaleDateString())}</figcaption></figure>`).join('')}</div>`, buttons: [{ label: 'Close', value: null, cls: 'btn-primary' }] });
+    setTimeout(() => { const f = $('#phStart'); if (f) f.scrollIntoView({ block: 'start' }); }, 50);
+  }
+  const LEADS = [[0, 'On the day'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before'], [7, '1 week before'], [14, '2 weeks before'], [30, '1 month before']];
+
+  const opt = (map, v) => Object.entries(map).map(([k, x]) => `<option value="${k}"${k === v ? ' selected' : ''}>${Array.isArray(x) ? x.join(' ') : esc(x)}</option>`).join('');
+  // "🎤 Say it" bar at the top of a dialog: listens, shows the words, then fills the form
+  function sayBar(body, hint, apply) {
+    if (!window.Voice || !Voice.supported) return null;
+    const bar = document.createElement('div'); bar.className = 'say';
+    bar.innerHTML = `<button type="button" class="btn say-btn">🎤 Say it</button><span class="say-txt muted small">${esc(hint)}</span>`;
+    body.prepend(bar);
+    const btn = bar.querySelector('button'), txt = bar.querySelector('.say-txt');
+    const go = () => {
+      if (btn.classList.contains('on')) { Voice.stop(); return; }
+      btn.classList.add('on'); btn.textContent = '■ Stop'; txt.textContent = 'Listening… speak now';
+      Voice.listen({ onText: (t) => { txt.textContent = '“' + t + '”'; }, onEnd: (t, err) => {
+        btn.classList.remove('on'); btn.textContent = '🎤 Say it';
+        if (err) { txt.textContent = err; return; }
+        if (!t) { txt.textContent = 'Didn’t catch that — tap 🎤 Say it and try again.'; return; }
+        txt.textContent = '“' + t + '” — check the fields below.'; apply(t);
+      } });
+    };
+    btn.onclick = go;
+    return go;
+  }
+  async function todoDialog(rec, preset = {}, listenNow = false) {
+    const r = rec ? clone(rec) : { id: uid(), title: '', notes: '', due: '', end: '', time: '', scope: lastScope(), repeat: 'none', done: false, createdAt: Date.now(), ...preset };
+    const steps = clone(r.steps || []);
+    const bill = { amount: '', method: 'check', party: '', ...(r.bill || {}) };
+    const body = document.createElement('div');
+    body.innerHTML = `<div class="form-grid">
+      <label class="field span-2"><span data-tlabel>What to remember *</span><input name="title" data-mic value="${esc(r.title)}" placeholder="e.g. Pay the water bill, vacation, call the dentist"></label>
+      <label class="field"><span>Kind</span><select name="special"><option value="">🔮 Reminder</option><option value="birthday"${r.special === 'birthday' ? ' selected' : ''}>🎂 Birthday</option><option value="anniversary"${r.special === 'anniversary' ? ' selected' : ''}>💍 Anniversary</option></select></label>
+      <label class="field" data-born><span>Year born / started (optional)</span><input name="born" inputmode="numeric" placeholder="e.g. 1985" value="${esc(r.born || '')}"></label>
+      <label class="field"><span data-dlabel>Date (or first day)</span><input type="date" name="due" value="${esc(r.due || '')}"></label>
+      <label class="field" data-endf><span>Until (optional — for a date range)</span><input type="date" name="end" value="${esc(r.end || '')}"></label>
+      <label class="field"><span>Time (optional)</span><input type="time" name="time" value="${esc(r.time || '')}"></label>
+      <label class="field"><span>For</span><select name="scope">${opt(SCOPES, r.scope)}</select></label>
+      <label class="field" data-rep><span>Repeats</span><select name="repeat">${opt(REPEATS, r.repeat || 'none')}</select></label>
+      <label class="field"><span>Remind me</span><select name="lead">${LEADS.map(([v, l]) => `<option value="${v}"${+(r.lead || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>Category</span>${catSelect(r.cat || '')}</label>
+      <label class="field tog star-tog"><input type="checkbox" name="star" ${r.star ? 'checked' : ''}> ⭐ Important (shows first)</label>
+      <label class="field span-2"><span>Notes</span><textarea name="notes" data-mic rows="2" placeholder="Details, phone number, address…">${esc(r.notes || '')}</textarea></label>
+    </div>
+    <div class="muted small" data-quick>Quick date: <button type="button" class="linklike" data-d="0">Today</button> · <button type="button" class="linklike" data-d="1">Tomorrow</button> · <button type="button" class="linklike" data-d="7">Next week</button> · <button type="button" class="linklike" data-wk>This week (range)</button> · <button type="button" class="linklike" data-d="">No date</button></div>
+    <details class="more" open><summary>☑️ Checklist${steps.length ? ` (${steps.filter((x) => x.done).length}/${steps.length})` : ''}</summary>
+      <div class="steps-edit"></div><div class="addrow"><input data-step-new data-mic placeholder="Add a step and press Enter"><button type="button" class="btn btn-sm" data-step-add>＋ Add</button></div></details>
+    <details class="more" open data-billbox><summary>💵 It’s a bill — pay it from here</summary>
+      <label class="tog"><input type="checkbox" name="isBill" ${r.bill ? 'checked' : ''}> This reminder is a bill. Ticking it opens the payment, ready to save.</label>
+      <div class="form-grid" style="margin-top:8px"><label class="field"><span>Amount</span><input name="bAmount" inputmode="decimal" placeholder="0.00" value="${esc(bill.amount)}"></label>
+      <label class="field"><span>Paid by</span><select name="bMethod">${opt(METHODS, bill.method)}</select></label>
+      <label class="field span-2"><span>Pay to</span><input name="bParty" data-mic placeholder="Person or company" value="${esc(bill.party)}"></label></div></details>
+    <p class="err small" data-err></p>`;
+    const F = (n) => body.querySelector(`[name="${n}"]`);
+    const paintKind = () => {
+      const sp = F('special').value;
+      body.querySelector('[data-born]').classList.toggle('hidden', !sp);
+      body.querySelector('[data-endf]').classList.toggle('hidden', !!sp);
+      body.querySelector('[data-rep]').classList.toggle('hidden', !!sp);
+      body.querySelector('[data-billbox]').classList.toggle('hidden', !!sp);
+      body.querySelector('[data-tlabel]').textContent = sp === 'birthday' ? 'Whose birthday? *' : sp === 'anniversary' ? 'Whose anniversary? *' : 'What to remember *';
+      body.querySelector('[data-dlabel]').textContent = sp ? 'Date (any year)' : 'Date (or first day)';
+      if (sp && F('lead').value === '0' && !rec) F('lead').value = '3';
+    };
+    F('special').addEventListener('change', paintKind); paintKind();
+    const se = body.querySelector('.steps-edit');
+    const paintSteps = () => { se.innerHTML = steps.map((x, i) => `<div class="step-e"><input type="checkbox" data-si="${i}" ${x.done ? 'checked' : ''}><input data-st="${i}" value="${esc(x.t)}"><button type="button" class="x" data-sd="${i}" aria-label="Remove step">✕</button></div>`).join(''); };
+    paintSteps();
+    const addStep = () => { const i = body.querySelector('[data-step-new]'); const t = i.value.trim(); if (!t) return; steps.push({ t, done: false }); i.value = ''; paintSteps(); i.focus(); };
+    body.addEventListener('click', (e) => { if (e.target.closest('[data-step-add]')) addStep(); const d = e.target.closest('[data-sd]'); if (d) { steps.splice(+d.dataset.sd, 1); paintSteps(); } });
+    body.addEventListener('change', (e) => { if (e.target.matches('[data-si]')) steps[+e.target.dataset.si].done = e.target.checked; });
+    body.addEventListener('input', (e) => { if (e.target.matches('[data-st]')) steps[+e.target.dataset.st].t = e.target.value; });
+    body.querySelector('[data-step-new]').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); addStep(); } });
+    body.querySelector('[data-quick]').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-d], [data-wk]'); if (!b) return;
+      if (b.dataset.wk !== undefined) { const d = new Date(today() + 'T12:00:00'); F('due').value = today(); d.setDate(d.getDate() + ((7 - d.getDay()) % 7)); F('end').value = toISO(d); return; }
+      F('due').value = b.dataset.d === '' ? '' : addDays(today(), +b.dataset.d); if (b.dataset.d === '') F('end').value = '';
+    });
+    wireCat(body);
+    const say = sayBar(body, 'e.g. “Pay the water bill next Friday at 3 pm, personal” or “Vacation from Dec 20 to Dec 27”', (t) => {
+      const x = Voice.parseTodo(t, today());
+      if (x.title) F('title').value = x.title;
+      if (x.due) F('due').value = x.due; if (x.end) F('end').value = x.end; if (x.time) F('time').value = x.time;
+      if (x.scope) F('scope').value = x.scope; if (x.repeat !== 'none') F('repeat').value = x.repeat;
+      if (/\bbirthday\b/i.test(t)) { F('special').value = 'birthday'; F('title').value = x.title.replace(/[’']s birthday|\bbirthday\b/i, '').trim(); paintKind(); }
+    });
+    if (window.Voice) Voice.attach(body);
+    if (listenNow && say) setTimeout(say, 250);
+    const ok = await modal({ title: rec ? 'Edit reminder' : preset.special === 'birthday' ? '🎂 New birthday' : '🔮 New reminder', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' },
+      { label: rec ? 'Save' : 'Add', cls: 'btn-primary', validate: (b) => {
+        const i = b.querySelector('[name=title]'), er = b.querySelector('[data-err]'); er.textContent = '';
+        if (!i.value.trim()) { i.focus(); return false; }
+        const sp = F('special').value;
+        if (sp && !F('due').value) { er.textContent = 'Pick the date.'; return false; }
+        if (!sp && F('end').value && !F('due').value) { er.textContent = 'Pick the first day too.'; return false; }
+        if (!sp && F('end').value && F('end').value < F('due').value) { er.textContent = '“Until” is before the first day.'; return false; }
+        if (F('isBill').checked && !sp && num(F('bAmount').value) === null && F('bAmount').value.trim()) { er.textContent = 'The bill amount isn’t a number.'; return false; }
+        return true;
+      } }] });
+    if (!ok) return;
+    const f = (n) => F(n).value, sp = f('special');
+    Object.assign(r, { title: f('title').trim(), special: sp, due: f('due'), end: !sp && f('due') && f('end') > f('due') ? f('end') : '', time: f('due') ? f('time') : '', scope: f('scope'),
+      repeat: sp ? 'yearly' : f('repeat'), notes: f('notes').trim(), lead: +f('lead') || 0, cat: f('cat') === '__new' ? '' : f('cat'), star: F('star').checked,
+      steps: steps.filter((x) => x.t.trim()).map((x) => ({ t: x.t.trim(), done: !!x.done })) });
+    if (sp) { r.born = /^\d{4}$/.test(f('born').trim()) ? f('born').trim() : ''; let n = r.due; while (n < today()) n = nextDue(n, 'yearly'); r.due = n; if (!rec && r.scope === 'business' && !preset.scope) r.scope = 'personal'; }
+    else delete r.born;
+    if (!sp && F('isBill').checked) r.bill = { amount: num(f('bAmount')) === null ? '' : round2(num(f('bAmount'))), method: f('bMethod'), party: f('bParty').trim() }; else delete r.bill;
+    if (r.repeat !== 'none' && !r.due) r.due = today();
+    keepScope(r.scope); upsert('todos', r);
+    if (!rec) toast(sp === 'birthday' ? 'Birthday saved 🎂' : 'Reminder saved 🔮', 'ok');
+  }
+  async function payDialog(rec, dir = 'out', scope, date, listenNow = false, preset = {}) {
+    const r = rec ? clone(rec) : { id: uid(), dir, method: 'check', amount: '', date: date || today(), party: '', checkNo: '', memo: '', cat: '', scope: scope || lastScope(), createdAt: Date.now(), ...preset };
+    const parties = [...new Set(D.pays.map((p) => p.party).filter(Boolean))].sort();
+    const nextCheck = (() => { const n = D.pays.filter((p) => p.method === 'check' && p.dir === 'out' && /^\d+$/.test(p.checkNo || '')).map((p) => +p.checkNo); return n.length ? String(Math.max(...n) + 1) : ''; })();
+    let pics = (r.photos || []).filter((x) => D.photos[x]).map((x) => ({ id: x, data: D.photos[x].data, old: true }));
+    const body = document.createElement('div');
+    body.innerHTML = `<div class="segs">
+        <div class="seg" data-name="dir"><button type="button" data-v="out">⬆ I paid</button><button type="button" data-v="in">⬇ I received</button></div>
+        <div class="seg" data-name="method">${Object.entries(METHODS).map(([k, [i, l]]) => `<button type="button" data-v="${k}">${i} ${l}</button>`).join('')}</div>
+        <div class="seg" data-name="scope">${Object.entries(SCOPES).map(([k, [i, l]]) => `<button type="button" data-v="${k}">${i} ${l}</button>`).join('')}</div>
+      </div>
+      <div class="form-grid">
+        <label class="field"><span>Amount *</span><input name="amount" inputmode="decimal" placeholder="0.00" value="${r.amount === '' ? '' : esc(r.amount)}"></label>
+        <label class="field"><span>Date</span><input type="date" name="date" value="${esc(r.date)}"></label>
+        <label class="field"><span data-party-label>Paid to</span><input name="party" data-mic list="dlParty" value="${esc(r.party || '')}" placeholder="Person or company"></label>
+        <label class="field" data-checkno><span>Check #</span><input name="checkNo" inputmode="numeric" value="${esc(r.checkNo || '')}" placeholder="${esc(nextCheck)}"></label>
+        <label class="field"><span>Category</span>${catSelect(r.cat || '')}</label>
+        <label class="field"><span>Memo</span><input name="memo" data-mic value="${esc(r.memo || '')}" placeholder="What it was for"></label>
+      </div><datalist id="dlParty">${parties.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
+      <div class="ph-row"><div class="ph-thumbs"></div><button type="button" class="btn btn-sm" data-ph-add>📷 Add photo of the check / receipt</button></div>`;
+    const st = { dir: r.dir, method: r.method, scope: r.scope };
+    const paint = () => {
+      $$('.seg[data-name]', body).forEach((sg) => $$('button', sg).forEach((b) => b.classList.toggle('on', b.dataset.v === st[sg.dataset.name])));
+      body.querySelector('[data-party-label]').textContent = st.dir === 'in' ? 'Received from' : 'Paid to';
+      body.querySelector('[data-checkno]').classList.toggle('hidden', st.method !== 'check');
+    };
+    const paintPics = () => { body.querySelector('.ph-thumbs').innerHTML = pics.map((p, i) => `<span class="ph-t"><img src="${p.data}" alt="Photo ${i + 1}"><button type="button" class="x" data-ph-del="${i}" aria-label="Remove photo">✕</button></span>`).join(''); };
+    body.addEventListener('click', async (e) => {
+      const b = e.target.closest('.seg[data-name] button'); if (b) { st[b.closest('.seg').dataset.name] = b.dataset.v; paint(); return; }
+      const d = e.target.closest('[data-ph-del]'); if (d) { pics.splice(+d.dataset.phDel, 1); paintPics(); return; }
+      if (e.target.closest('[data-ph-add]')) {
+        const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
+        inp.onchange = async () => { for (const f of [...(inp.files || [])].slice(0, 4)) { try { pics.push({ id: uid(), data: await shrinkPhoto(f) }); } catch (x) { toast(x.message, 'err'); } } paintPics(); };
+        inp.click();
+      }
+    });
+    paint(); paintPics(); wireCat(body);
+    const P = (n) => body.querySelector(`[name="${n}"]`);
+    const say = sayBar(body, 'e.g. “Paid 450 dollars by check 1043 to Storage King for rent” or “Received 60 cash from the neighbor”', (t) => {
+      const x = Voice.parsePay(t, today());
+      st.dir = x.dir; if (x.method) st.method = x.method; if (x.scope) st.scope = x.scope;
+      if (x.amount) P('amount').value = x.amount; if (x.party) P('party').value = x.party; if (x.memo) P('memo').value = x.memo;
+      if (x.checkNo) P('checkNo').value = x.checkNo; if (x.date) P('date').value = x.date;
+      const c = cats().find((k) => new RegExp(`\\b${k.replace(/[^\w ]/g, '')}\\b`, 'i').test(t)); if (c) P('cat').value = c;
+      paint();
+    });
+    if (window.Voice) Voice.attach(body);
+    if (listenNow && say) setTimeout(say, 250);
+    const ok = await modal({ title: rec ? 'Edit payment' : r.billId ? '💵 Pay a bill' : '💵 Log a payment', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' },
+      { label: rec ? 'Save' : 'Save payment', cls: 'btn-primary', validate: (b) => { const a = b.querySelector('[name=amount]'); const n = num(a.value); if (n === null || n <= 0) { a.focus(); return false; } return true; } }] });
+    if (!ok) return null;
+    const f = (n) => body.querySelector(`[name="${n}"]`).value.trim();
+    let chk = st.method === 'check' ? f('checkNo') : '';
+    if (st.method === 'check' && !chk && st.dir === 'out' && !rec) chk = nextCheck;
+    // photos: save new ones, forget removed ones
+    const keep = new Set(pics.map((p) => p.id)), removed = (r.photos || []).filter((x) => !keep.has(x));
+    for (const p of pics.filter((x) => !x.old)) { await savePhoto({ id: p.id, payId: r.id, data: p.data, updatedAt: Date.now() }); D.dirty[p.id] = 1; delete D.gone[p.id]; }
+    if (removed.length) { removed.forEach((x) => { delete D.photos[x]; kvDel('ph:' + x).catch(() => {}); D.gone[x] = Date.now(); D.dirty[x] = 1; }); }
+    Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, memo: f('memo'), cat: f('cat') === '__new' ? '' : f('cat'), photos: pics.map((p) => p.id) });
+    keepScope(r.scope); upsert('pays', r);
+    if (!rec) toast(`${st.dir === 'in' ? 'Received' : 'Paid'} ${money(r.amount)} logged`, 'ok');
+    return r;
+  }
+
+  /* =====================================================
+     VIEWS
+     ===================================================== */
+  // tMode / pMode: 'all' (together) | 'split' (business and personal side by side) | 'business' | 'personal'
+  const ui = { tMode: 'all', pMode: 'all', showDone: false, pMethod: 'all', pDir: 'all', pRange: 'month', pq: '' };
+  try { Object.assign(ui, JSON.parse(localStorage.getItem('ra.ui') || '{}')); } catch (_) { /* ignore */ }
+  const saveUi = () => { try { localStorage.setItem('ra.ui', JSON.stringify(ui)); } catch (_) { /* ignore */ } };
+  const seg = (name, cur, opts, cls = '') => `<div class="seg ${cls}" data-ui="${name}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  const MODES = [['all', '🔀 All together'], ['split', '◫ Separate'], ['business', '💼 Business'], ['personal', '🏠 Personal']];
+  const scopesFor = (m) => (m === 'split' ? ['business', 'personal'] : m === 'business' || m === 'personal' ? [m] : [null]);
+  const inScope = (sc) => (r) => !sc || (r.scope || 'business') === sc;
+  const scopeHead = (sc, extra = '') => `<div class="split-head s-${sc}"><span>${SCOPES[sc][0]}</span> ${SCOPES[sc][1]}${extra}</div>`;
+  const currentView = () => ($('.tab.active') || {}).dataset?.view || 'home';
+  function show(v) {
+    if (!$('#view-' + v)) v = 'home';
+    $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === v));
+    $$('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v));
+    try { sessionStorage.setItem('ra.view', v); } catch (_) { /* ignore */ }
+    render(v); scrollTo(0, 0);
+  }
+  function render(v = currentView()) {
+    if (!KEY) return;
+    rollSpecials(); holConfigure(); applyLayout(); paintPill();
+    if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'settings') renderSettings();
+    Orb.mount($('#topOrb'), 50, mood());
+    decorateCards();
+    if ($('#rmbList')) paintRemember();
+  }
+  const refresh = () => render();
+  /* ---------- SIZABLE CARDS (drag the corner; double-click/tap twice to reset) — sizes are kept per device ---------- */
+  const sizes = () => { try { return JSON.parse(localStorage.getItem('ra.sizes') || '{}') || {}; } catch (_) { return {}; } };
+  const saveSizes = (o) => { try { localStorage.setItem('ra.sizes', JSON.stringify(o)); } catch (_) { /* ignore */ } };
+  function decorateCards() {
+    const view = $('main .view.active'); if (!view) return;
+    const S = sizes(), L = layout(), wide = L.homeWide || ['hero'];
+    $$('.card', view).forEach((c, i) => {
+      if (c.parentElement.closest('.card')) return; // only outer cards
+      const key = view.id + ':' + (c.id || i); c.dataset.sz = key;
+      if (!c.querySelector(':scope > .sz-grip')) { const g = document.createElement('span'); g.className = 'sz-grip'; g.title = 'Drag to make taller or shorter · double-tap to reset'; g.setAttribute('aria-hidden', 'true'); c.appendChild(g); }
+      if (S[key]) { c.style.height = S[key] + 'px'; c.classList.add('sized'); } else { c.style.height = ''; c.classList.remove('sized'); }
+      const hk = view.id === 'view-home' ? (c.id === 'homeHero' ? 'hero' : (c.id || '').replace(/^home-/, '')) : '';
+      if (hk && HOMEDEF[hk] && !c.querySelector(':scope > .w-btn')) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'w-btn'; b.dataset.wide = hk;
+        b.title = wide.includes(hk) ? 'Make this half width' : 'Make this full width'; b.setAttribute('aria-label', b.title); b.textContent = wide.includes(hk) ? '⇥⇤' : '⇤⇥';
+        c.appendChild(b);
+      }
+    });
+  }
+  let drag = null;
+  document.addEventListener('pointerdown', (e) => {
+    const g = e.target.closest && e.target.closest('.sz-grip'); if (!g) return;
+    const c = g.parentElement; e.preventDefault(); g.setPointerCapture(e.pointerId);
+    drag = { c, g, y: e.clientY, h: c.offsetHeight, id: e.pointerId };
+    c.classList.add('sizing');
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const z = +(document.body.style.zoom || 1);
+    const h = Math.max(90, Math.round(drag.h + (e.clientY - drag.y) / z));
+    drag.c.style.height = h + 'px'; drag.c.classList.add('sized');
+  });
+  const endDrag = (e) => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    const { c } = drag; c.classList.remove('sizing');
+    const moved = Math.abs(c.offsetHeight - drag.h) > 3; drag = null;
+    const S = sizes();
+    if (moved) { S[c.dataset.sz] = c.offsetHeight; saveSizes(S); }
+    else { const now = Date.now(); if (c._lastTap && now - c._lastTap < 450) { delete S[c.dataset.sz]; saveSizes(S); c.style.height = ''; c.classList.remove('sized'); toast('Size reset', 'ok'); } c._lastTap = now; }
+  };
+  document.addEventListener('pointerup', endDrag); document.addEventListener('pointercancel', endDrag);
+  function paintPill() { const c = counts(), n = c.overdue + c.today, p = $('#pillTodo'); p.textContent = n; p.classList.toggle('hot', c.overdue > 0); p.classList.toggle('hidden', !n); }
+
+
+  /* ---------- TAP THE BALL: what have you forgotten? ---------- */
+  function rememberLists() {
+    const open = D.todos.filter((r) => !r.done), td = today();
+    const forgot = sortTodos(open.filter((r) => bucket(r) === 'overdue'));
+    const now = sortTodos(open.filter((r) => bucket(r) === 'today'));
+    const soon = sortTodos(open.filter((r) => { if (!r.due || r.due <= td) return false; const n = daysBetween(td, r.due); return n <= Math.max(2, +r.lead || 0) || (r.bill && n <= 7); }));
+    const ev = eventsSoon(7);
+    return { forgot, now, soon, ev };
+  }
+  function paintRemember() {
+    const box = $('#rmbList'); if (!box) return;
+    const { forgot, now, soon, ev } = rememberLists(), any = forgot.length || now.length;
+    const orbHost = $('#rmbOrb'); if (orbHost) Orb.mount(orbHost, 140, forgot.length ? 'hot' : now.length ? 'busy' : 'calm');
+    $('#rmbSay').innerHTML = forgot.length ? `🔴 <b>The smoke has turned red.</b> You’ve forgotten ${forgot.length} thing${forgot.length === 1 ? '' : 's'}:`
+      : now.length ? `🔮 Nothing forgotten — but ${now.length} thing${now.length === 1 ? ' is' : 's are'} for today:` : '✨ <b>The smoke is clear.</b> You haven’t forgotten anything.';
+    const sec = (title, L) => L.length ? `<div class="group"><h4>${title} <i class="pill">${L.length}</i></h4>${L.map((r) => todoRow(r, true)).join('')}</div>` : '';
+    box.innerHTML = sec('🔴 Forgotten', forgot) + sec('🔮 Today', now) + sec('⏳ Coming soon', soon)
+      + (ev.length ? `<div class="group"><h4>🎉 This week</h4>${ev.map((e) => { const n = daysBetween(today(), e.d); return `<div class="mini ev"><span class="ev-i">${e.icon}</span><span class="t">${esc(e.name)}</span><em>${n === 0 ? '<b>Today!</b>' : n === 1 ? 'Tomorrow' : `in ${n} days`}</em></div>`; }).join('')}</div>` : '')
+      + (!any && !soon.length && !ev.length ? (() => { const nx = sortTodos(D.todos.filter((r) => !r.done && r.due))[0]; return nx ? `<p class="muted">Next up: <b>${esc(showTitle(nx))}</b> — ${esc(fmtDue(nx))}</p>` : '<p class="muted">Add a reminder and the ball will keep it for you.</p>'; })() : '');
+  }
+  function rememberDialog() {
+    const body = document.createElement('div');
+    body.innerHTML = `<div class="rmb-top"><div id="rmbOrb" class="rmb-orb-host"></div><p id="rmbSay"></p></div><div id="rmbList"></div>`;
+    modal({ title: '🔮 What does the ball remember?', body, buttons: [{ label: 'Open To do', value: 'todo', cls: '' }, { label: 'Close', value: null, cls: 'btn-primary' }] })
+      .then((v) => { if (v === 'todo') show(layout().hidden.includes('todo') ? 'home' : 'todo'); });
+    paintRemember();
+  }
+
+  /* ---------- LAYOUT (your own tab order, Home sections, colors) ---------- */
+  const TABDEF = { todo: ['✅', 'To do'], cal: ['📅', 'Calendar'], pay: ['💵', 'Payments'], settings: ['⚙️', 'Settings'] };
+  const HOMEDEF = { hero: ['🔮', 'Glass ball & summary', 'full'], mini: ['📅', 'Mini calendar', 'half'], due: ['✅', 'Coming up', 'half'], pays: ['💵', 'Recent payments', 'half'], month: ['📊', 'This month’s money', 'half'], events: ['🎉', 'Holidays & birthdays', 'half'] };
+  const ACCENTS = {
+    crimson: ['Crimson', '#7d1420', '#9b1c1c', '#c2413b', '#ff7a6b', '#2a0d12', '#4a121a'],
+    plum: ['Plum', '#5b1a4a', '#7a2463', '#a8408c', '#e58ccc', '#230b1d', '#3d1233'],
+    sapphire: ['Sapphire', '#1d3f8a', '#2552b0', '#3a7bd5', '#8db8ff', '#0d1a33', '#18306a'],
+    emerald: ['Emerald', '#14584a', '#1d7a66', '#2a9d82', '#6fe0c2', '#0a2420', '#13443a'],
+    amber: ['Amber', '#8a4b00', '#a86000', '#d4891f', '#ffc46b', '#2a1a05', '#4d300a'],
+    slate: ['Slate', '#2f3a4a', '#445266', '#64748b', '#aebbd0', '#11161d', '#252e3b']
+  };
+  const DEF_LAYOUT = { tabs: ['todo', 'cal', 'pay', 'settings'], hidden: [], home: ['hero', 'mini', 'due', 'events', 'pays', 'month'], homeHidden: ['month'], accent: 'crimson', ball: 'm', week: 0, homeWide: ['hero'] };
+  function layout() {
+    const L = { ...DEF_LAYOUT, ...((D.cfg && D.cfg.layout) || {}) };
+    const fill = (arr, def) => [...(arr || []).filter((k) => def[k]), ...Object.keys(def).filter((k) => !(arr || []).includes(k))];
+    L.tabs = fill(L.tabs, TABDEF); L.home = fill(L.home, HOMEDEF);
+    L.hidden = (L.hidden || []).filter((k) => k !== 'settings'); L.homeHidden = L.homeHidden || [];
+    return L;
+  }
+  function setLayout(patch) { setCfg({ layout: { ...layout(), ...patch } }); applyLayout(); render(); }
+  function applyLayout() {
+    const L = layout(), nav = $('.tabs');
+    nav.appendChild($('.tab[data-view="home"]'));
+    L.tabs.forEach((t) => { const el = $(`.tab[data-view="${t}"]`); if (!el) return; nav.appendChild(el); el.classList.toggle('hidden', L.hidden.includes(t)); });
+    const A = ACCENTS[L.accent] || ACCENTS.crimson, st = document.documentElement.style;
+    [['--ink-l', A[1]], ['--ink2-l', A[2]], ['--accent-l', A[3]], ['--accent-d', A[4]], ['--ink-d', A[3]], ['--bar1', A[5]], ['--bar2', A[6]]].forEach(([k, v]) => st.setProperty(k, v));
+    const meta = $('meta[name="theme-color"]'); if (meta) meta.content = A[5];
+    if (KEY && L.hidden.includes(currentView())) show('home');
+  }
+  const ballSize = () => { const b = layout().ball, phone = innerWidth < 640; return b === 's' ? (phone ? 140 : 160) : b === 'l' ? (phone ? 250 : 300) : (phone ? 190 : 230); };
+
+  /* ---------- HOME ---------- */
+  function renderHome() {
+    const box = $('#view-home'), L = layout(), c = counts(), m = mood(), mp = monthPays();
+    const wide = L.homeWide || ['hero'];
+    const order = L.home.filter((k) => !L.homeHidden.includes(k)), sig = order.join(',') + '|' + L.ball + '|' + wide.join(',');
+    if (box.dataset.sig !== sig) {
+      // build the sections in your order; two half-width sections in a row sit side by side
+      let html = '', pend = [];
+      const flush = () => { if (!pend.length) return; html += pend.length === 2 ? `<div class="grid-2">${pend.join('')}</div>` : pend[0]; pend = []; };
+      order.forEach((k) => {
+        const el = k === 'hero' ? `<div class="card hero" id="homeHero"><div class="ball-wrap"><div class="ball" data-shake title="Tap the ball to see what you’ve forgotten" role="button" tabindex="0" aria-label="Tap the ball to see what you’ve forgotten"></div></div><div><h2>Remember-All</h2><p class="status"></p><div class="chips"></div>
+          <div class="quick"><button type="button" class="btn btn-primary" data-new-todo>＋ Reminder</button><button type="button" class="btn" data-new-pay="out">⬆ I paid…</button><button type="button" class="btn" data-new-pay="in">⬇ I received…</button>${window.Voice && Voice.supported ? '<button type="button" class="btn" data-say-todo>🎤 Say a reminder</button><button type="button" class="btn" data-say-pay>🎤 Say a payment</button>' : ''}</div></div></div>`
+          : `<div class="card" id="home-${k}"></div>`;
+        if (wide.includes(k)) { flush(); html += el; } else { pend.push(el); if (pend.length === 2) flush(); }
+      });
+      flush();
+      box.innerHTML = html || '<div class="empty">Everything on Home is hidden. Settings → 🎨 Customize → Home screen to bring sections back.</div>';
+      box.dataset.sig = sig;
+    }
+    const hero = $('#homeHero');
+    if (hero) {
+      Orb.mount($('.ball', hero), ballSize(), m);
+      hero.classList.toggle('hot', m === 'hot');
+      $('.status', hero).textContent = c.overdue ? `${c.overdue} overdue — the smoke has turned fiery. Something’s been forgotten!`
+        : c.today ? `${c.today} thing${c.today === 1 ? '' : 's'} to remember today.` : c.week ? `Nothing due today. ${c.week} coming up this week.` : 'All clear — nothing forgotten.';
+      $('.chips', hero).innerHTML = `<span class="chip ${c.overdue ? 'red' : ''}">${c.overdue} overdue</span><span class="chip">${c.today} today</span><span class="chip">${c.week} this week</span>
+        <span class="chip paid">Paid this month ${money(sum(mp.filter((p) => p.dir !== 'in')))}</span><span class="chip got">Received ${money(sum(mp.filter((p) => p.dir === 'in')))}</span>`;
+    }
+    if ($('#home-mini')) $('#home-mini').innerHTML = miniCal();
+    if ($('#home-due')) {
+      const tScopes = scopesFor(ui.tMode), many = tScopes.length > 1;
+      const dueList = (sc) => {
+        const open = sortTodos(D.todos.filter((r) => !r.done).filter(inScope(sc))), next = open.slice(0, many ? 4 : 6);
+        return (sc ? scopeHead(sc, ` <i class="pill">${open.length}</i>`) : '') + (next.length ? next.map(miniRow).join('') : '<p class="muted small">Nothing to remember — the smoke is calm. ✨</p>');
+      };
+      $('#home-due').innerHTML = `<div class="card-head"><h3>✅ Coming up</h3>${L.hidden.includes('todo') ? '' : '<button type="button" class="linklike small" data-go="todo">See all</button>'}</div>${tScopes.map(dueList).join('')}`;
+    }
+    if ($('#home-pays')) {
+      const pScopes = scopesFor(ui.pMode), pmany = pScopes.length > 1;
+      const payList = (sc) => {
+        const Lp = [...D.pays].filter(inScope(sc)).sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0)), recent = Lp.slice(0, pmany ? 4 : 6);
+        const mo = mp.filter(inScope(sc));
+        return (sc ? scopeHead(sc, ` <span class="muted small">this month −${money(sum(mo.filter((p) => p.dir !== 'in')))} · +${money(sum(mo.filter((p) => p.dir === 'in')))}</span>`) : '')
+          + (recent.length ? recent.map((p) => `<div class="mini"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><span class="t" data-pedit="${esc(p.id)}">${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</span><em>${esc(fmtDate(p.date))}</em><b class="${p.dir === 'in' ? 'pos' : 'neg'}">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b></div>`).join('')
+            : '<p class="muted small">No payments yet.</p>');
+      };
+      $('#home-pays').innerHTML = `<div class="card-head"><h3>💵 Recent payments</h3>${L.hidden.includes('pay') ? '' : '<button type="button" class="linklike small" data-go="pay">See all</button>'}</div>${pScopes.map(payList).join('')}`;
+    }
+    if ($('#home-events')) {
+      const ev = eventsSoon(60).slice(0, 7);
+      $('#home-events').innerHTML = `<div class="card-head"><h3>🎉 Holidays & birthdays</h3><button type="button" class="linklike small" data-new-bday="birthday">＋ Birthday</button></div>
+        ${ev.length ? ev.map((e) => { const n = daysBetween(today(), e.d); return `<div class="mini ev"><span class="ev-i">${e.icon}</span><span class="t"${e.id ? ` data-edit="${esc(e.id)}"` : ''}>${esc(e.name)}${e.note ? `<small class="muted"> · ${esc(e.note)}</small>` : ''}</span><em>${n === 0 ? '<b>Today!</b>' : n === 1 ? 'Tomorrow' : `in ${n} days`}</em>${e.hol ? `<button type="button" class="ic" data-hol-remind="${e.hol}|${e.d}" title="Add a reminder for this" aria-label="Add a reminder">🔔</button>` : ''}</div>`; }).join('')
+          : '<p class="muted small">Nothing in the next two months.</p>'}`;
+    }
+    if ($('#home-month')) {
+      const row = (sc) => { const x = mp.filter(inScope(sc)), o = sum(x.filter((p) => p.dir !== 'in')), i = sum(x.filter((p) => p.dir === 'in'));
+        return `<div class="mrow"><span>${sc ? SCOPES[sc].join(' ') : 'All'}</span><b class="${o ? 'neg' : 'muted'}">${o ? '−' : ''}${money(o)}</b><b class="${i ? 'pos' : 'muted'}">${i ? '+' : ''}${money(i)}</b><b>${money(round2(i - o))}</b></div>`; };
+      $('#home-month').innerHTML = `<div class="card-head"><h3>📊 ${new Date().toLocaleDateString(undefined, { month: 'long' })} money</h3><span class="muted small">paid · received · net</span></div>${row('business')}${row('personal')}${row(null)}`;
+    }
+  }
+  const miniRow = (r) => `<div class="mini b-${bucket(r)}"><button type="button" class="check${r.bill ? ' bill' : ''}" data-done="${esc(r.id)}" aria-label="${r.bill ? 'Pay this bill' : 'Mark done'}" title="${r.bill ? 'Pay' : 'Done'}">${r.bill ? '$' : ''}</button><span class="t" data-edit="${esc(r.id)}">${r.star ? '⭐ ' : ''}${esc(showTitle(r))}</span><em>${esc(fmtDue(r) || 'Anytime')}</em></div>`;
+  // weekday names starting on Sunday (0) or Monday (1)
+  const dowNames = (ws, len = 'short') => [...Array(7)].map((_, i) => new Date(2026, 10, 29 + ws + i).toLocaleDateString(undefined, { weekday: len }));
+  const gridStartOf = (month, ws) => { const f = new Date(month + '-01T12:00:00'); return addDays(month + '-01', -((f.getDay() - ws + 7) % 7)); };
+  function miniCal() {
+    const td = today(), L = layout(), month = ui.miniMonth || td.slice(0, 7), sel = ui.miniSel || td;
+    const start = gridStartOf(month, L.week), dim = new Date(+month.slice(0, 4), +month.slice(5, 7), 0).getDate();
+    const rows = Math.ceil((daysBetween(start, month + '-01') + dim) / 7), end = addDays(start, rows * 7 - 1);
+    const by = {}; D.todos.filter((r) => !r.done).forEach((r) => occurrences(r, start, end).forEach((o) => (by[o.d] ||= []).push(r)));
+    const hol = {}; holsBetween(start, end).forEach((h) => { (hol[h.d] ||= []).push(h); });
+    let cells = '';
+    for (let i = 0; i < rows * 7; i++) {
+      const d = addDays(start, i), it = by[d] || [];
+      const late = it.some((r) => bucket(r) === 'overdue');
+      cells += `<button type="button" class="mday${d.slice(0, 7) !== month ? ' other' : ''}${d === td ? ' today' : ''}${d === sel ? ' sel' : ''}${late && d < td ? ' late' : ''}" data-mini-day="${d}" aria-label="${esc(fmtDate(d, true))}${it.length ? ', ' + it.length + ' reminders' : ''}"><span>${+d.slice(8)}</span><i>${hol[d] ? '<b class="h"></b>' : ''}${it.slice(0, hol[d] ? 2 : 3).map((r) => `<b class="${r.special ? 'h' : r.scope === 'personal' ? 'p' : 'b'}"></b>`).join('')}</i></button>`;
+    }
+    const items = by[sel] || [];
+    return `<div class="card-head"><h3>📅 ${new Date(month + '-15T12:00:00').toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h3>
+        <span class="set-row"><button type="button" class="btn btn-sm" data-mini-nav="prev" aria-label="Previous month">‹</button><button type="button" class="btn btn-sm" data-mini-nav="today">Today</button><button type="button" class="btn btn-sm" data-mini-nav="next" aria-label="Next month">›</button></span></div>
+      <div class="mgrid">${dowNames(L.week, 'narrow').map((w) => `<span class="mdow">${esc(w)}</span>`).join('')}${cells}</div>
+      <div class="mini-day"><div class="card-head"><b>${esc(dayWord(sel))}${dayWord(sel) === fmtDate(sel) ? '' : ' · ' + esc(fmtDate(sel))}</b>
+        <span class="set-row"><button type="button" class="linklike small" data-mini-add>＋ Reminder</button>${L.hidden.includes('cal') ? '' : ' <button type="button" class="linklike small" data-mini-open>Open calendar</button>'}</span></div>
+        ${(hol[sel] || []).map((h) => `<div class="mini ev"><span class="ev-i">${h.icon}</span><span class="t">${esc(holName(h))}</span><button type="button" class="ic" data-hol-remind="${h.k}|${h.d}" title="Add a reminder for this" aria-label="Add a reminder">🔔</button></div>`).join('')}
+        ${items.length ? items.slice(0, 4).map(miniRow).join('') + (items.length > 4 ? `<p class="muted small">+${items.length - 4} more</p>` : '') : (hol[sel] ? '' : '<p class="muted small">Nothing on this day.</p>')}</div>`;
+  }
+
+  /* ---------- TO DO ---------- */
+  const GROUPS = { overdue: '🔴 Overdue — don’t forget!', today: '🔮 Today & happening now', week: '📆 Next 7 days', later: '🗓️ Later', nodate: '📝 Anytime', done: '✅ Done' };
+  function todoRow(r, showScope) {
+    const sc = SCOPES[r.scope] || SCOPES.business, range = endOf(r) !== r.due, steps = r.steps || [];
+    const meta = [r.due ? `${range ? '🗓️' : '📅'} ${esc(fmtDue(r))}` : '', r.repeat && r.repeat !== 'none' && !r.special ? `🔁 ${esc(REPEATS[r.repeat].replace('Every ', ''))}` : '',
+      r.bill ? `💵 ${r.bill.amount ? money(r.bill.amount) : 'bill'}${r.bill.party ? ' to ' + esc(r.bill.party) : ''}` : '', r.lead ? `🔔 ${esc(LEADS.find((x) => x[0] === +r.lead)?.[1] || r.lead + ' days before')}` : '',
+      r.cat ? `🏷️ ${esc(r.cat)}` : '', steps.length ? `☑️ ${steps.filter((x) => x.done).length}/${steps.length}` : '', showScope ? `${sc[0]} ${sc[1]}` : ''].filter(Boolean).join(' · ');
+    return `<div class="row b-${bucket(r)}${r.done ? ' done' : ''}${r.star ? ' starred' : ''}">
+      <button type="button" class="check${r.bill && !r.done ? ' bill' : ''}" data-done="${esc(r.id)}" aria-label="${r.done ? 'Mark not done' : r.bill ? 'Pay this bill' : 'Mark done'}" title="${r.bill && !r.done ? 'Pay this bill' : r.done ? 'Mark not done' : 'Done'}">${r.done ? '✓' : r.bill ? '$' : ''}</button>
+      <div class="main"><b data-edit="${esc(r.id)}">${esc(showTitle(r))}</b><span class="meta" data-edit="${esc(r.id)}">${meta}</span>${r.notes ? `<span class="notes" data-edit="${esc(r.id)}">${esc(r.notes)}</span>` : ''}
+        ${steps.length && !r.done ? `<span class="steps">${steps.map((x, i) => `<label class="step${x.done ? ' ok' : ''}"><input type="checkbox" data-step="${esc(r.id)}|${i}" ${x.done ? 'checked' : ''}> ${esc(x.t)}</label>`).join('')}</span>` : ''}</div>
+      <span class="row-btns"><button type="button" class="ic star${r.star ? ' on' : ''}" data-star="${esc(r.id)}" title="${r.star ? 'Not important' : 'Important'}" aria-label="Important">${r.star ? '★' : '☆'}</button>
+      ${!r.done && !r.special ? `<button type="button" class="ic" data-snooze="${esc(r.id)}" title="Snooze" aria-label="Snooze">⏰</button>` : ''}
+      <button type="button" class="ic x" data-del="${esc(r.id)}" title="Delete" aria-label="Delete">✕</button></span></div>`;
+  }
+  function todoColumn(sc) {
+    let L = D.todos.filter(inScope(sc));
+    if (!ui.showDone) L = L.filter((r) => !r.done);
+    sortTodos(L);
+    const by = {}; L.forEach((r) => (by[bucket(r)] ||= []).push(r));
+    const c = counts(D.todos.filter(inScope(sc)));
+    const head = sc && ui.tMode === 'split' ? scopeHead(sc, ` <span class="muted small">${c.open} open${c.overdue ? ` · <b class="neg">${c.overdue} overdue</b>` : ''}</span>`) : '';
+    return `<div class="col">${head}${L.length ? Object.keys(GROUPS).filter((g) => by[g]).map((g) => `<div class="group g-${g}"><h4>${GROUPS[g]} <i class="pill">${by[g].length}</i></h4>${by[g].map((r) => todoRow(r, !sc)).join('')}</div>`).join('')
+      : `<div class="empty">✨ Nothing to remember${sc ? ' here' : ''}.</div>`}</div>`;
+  }
+  function renderTodos() {
+    const box = $('#view-todo'), keep = keepFocus(box);
+    const sc0 = ui.tMode === 'business' || ui.tMode === 'personal' ? ui.tMode : lastScope();
+    const doneN = D.todos.filter((r) => r.done).filter(inScope(ui.tMode === 'business' || ui.tMode === 'personal' ? ui.tMode : null)).length;
+    const scopes = scopesFor(ui.tMode);
+    box.innerHTML = `<div class="card" id="todoMain"><div class="tools">
+        <form class="addrow" id="quickAdd" autocomplete="off">
+          <input name="q" data-mic placeholder="Remember to… (press Enter)" aria-label="New reminder">
+          <label class="mini-date"><span>From</span><input type="date" name="d" aria-label="Date or first day"></label>
+          <label class="mini-date"><span>Until</span><input type="date" name="e" aria-label="Last day (optional)"></label>
+          <select name="s" aria-label="Business or personal">${opt(SCOPES, sc0)}</select>
+          <button class="btn btn-primary" type="submit">＋ Add</button><button class="btn" type="button" data-more title="Add with time, repeat and notes">More…</button></form>
+        <div class="filters">${seg('tMode', ui.tMode, MODES, 'modes')}
+          <label class="tog"><input type="checkbox" data-show-done ${ui.showDone ? 'checked' : ''}> Show done${doneN ? ` (${doneN})` : ''}</label>
+          ${doneN ? '<button type="button" class="linklike small" data-clear-done>Clear done</button>' : ''}</div></div>
+      <div class="${scopes.length > 1 ? 'split' : ''}">${scopes.map(todoColumn).join('')}</div></div>`;
+    const form = $('#quickAdd');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      let q = form.q.value.trim(); if (!q) { form.q.focus(); return; }
+      let d = form.d.value || '', en = form.e.value || '', tm = '', rep = 'none', scopeQ = form.s.value;
+      if (window.Voice && !d) { const x = Voice.parseTodo(q, today()); if (x.title && (x.due || x.repeat !== 'none')) { q = x.title; d = x.due; en = x.end; tm = x.time; rep = x.repeat; if (x.scope) scopeQ = x.scope; } }
+      if (en && !d) { toast('Pick the “From” day too.', 'err'); form.d.focus(); return; }
+      if (en && en < d) { toast('“Until” is before “From”.', 'err'); form.e.focus(); return; }
+      keepScope(scopeQ);
+      upsert('todos', { id: uid(), title: q, notes: '', due: d, end: en > d ? en : '', time: tm, scope: scopeQ, repeat: rep, done: false, createdAt: Date.now() });
+      setTimeout(() => { const i = $('#quickAdd input[name=q]'); if (i) i.focus(); }, 20);
+    });
+    if (window.Voice) Voice.attach(box);
+    $('[data-more]', box).onclick = () => todoDialog(null, { title: form.q.value.trim(), due: form.d.value || '', end: form.e.value || '', scope: form.s.value });
+    restoreFocus(box, keep);
+  }
+
+  /* ---------- PAYMENTS ---------- */
+  function inRange(iso) {
+    const td = today();
+    if (ui.pRange === 'month') return iso.slice(0, 7) === td.slice(0, 7);
+    if (ui.pRange === 'last') { const d = new Date(td + 'T12:00:00'); d.setDate(1); d.setMonth(d.getMonth() - 1); return iso.slice(0, 7) === toISO(d).slice(0, 7); }
+    if (ui.pRange === 'year') return iso.slice(0, 4) === td.slice(0, 4);
+    if (ui.pRange === 'lastyear') return iso.slice(0, 4) === String(+td.slice(0, 4) - 1);
+    return true;
+  }
+  function filteredPays(sc) {
+    const q = ui.pq.trim().toLowerCase();
+    return D.pays.filter(inScope(sc)).filter((p) => (ui.pMethod === 'all' || p.method === ui.pMethod) && (ui.pDir === 'all' || p.dir === ui.pDir) && inRange(p.date || '')
+      && (!ui.pCat || ui.pCat === 'all' || (ui.pCat === '-' ? !p.cat : p.cat === ui.pCat))
+      && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0));
+  }
+  function payRow(p, showScope) {
+    const m = METHODS[p.method] || METHODS.other, sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length;
+    return `<div class="row ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="${m[1]}">${m[0]}</span>
+      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
+      ${ph ? `<button type="button" class="ic" data-photos="${esc(p.id)}" title="See photo${ph > 1 ? 's' : ''}" aria-label="See photos">📎${ph > 1 ? ph : ''}</button>` : ''}
+      <b class="amt">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b>
+      <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
+  }
+  function payColumn(sc, split) {
+    const L = filteredPays(sc), out = L.filter((p) => p.dir !== 'in'), inn = L.filter((p) => p.dir === 'in');
+    const by = (arr, m) => sum(arr.filter((p) => p.method === m));
+    const splitTx = (arr) => `🧾 ${money(by(arr, 'check'))} · 💵 ${money(by(arr, 'cash'))}${by(arr, 'other') ? ` · 💳 ${money(by(arr, 'other'))}` : ''}`;
+    const months = {}; L.forEach((p) => (months[(p.date || '').slice(0, 7)] ||= []).push(p));
+    const byCat = {}; out.forEach((p) => { const k = p.cat || 'No category'; byCat[k] = round2((byCat[k] || 0) + (+p.amount || 0)); });
+    const catLine = Object.keys(byCat).length > 1 || (Object.keys(byCat)[0] && Object.keys(byCat)[0] !== 'No category')
+      ? `<div class="catline"><span class="muted small">Paid by category:</span> ${Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<button type="button" class="cat-chip" data-cat-pick="${esc(k === 'No category' ? '-' : k)}">${esc(k)} <b>${money(v)}</b></button>`).join('')}</div>` : '';
+    return `<div class="col">${split ? scopeHead(sc) : ''}
+      <div class="totals${split ? ' narrow' : ''}">
+        <div class="tot out"><span>Paid</span><b>${money(sum(out))}</b><em>${splitTx(out)}</em></div>
+        <div class="tot in"><span>Received</span><b>${money(sum(inn))}</b><em>${splitTx(inn)}</em></div>
+        <div class="tot"><span>Net</span><b>${money(round2(sum(inn) - sum(out)))}</b><em>${L.length} payment${L.length === 1 ? '' : 's'}</em></div>
+      </div>${catLine}
+      ${L.length ? Object.entries(months).map(([ym, arr]) => `<div class="group"><h4>${new Date(ym + '-15T12:00:00').toLocaleDateString(undefined, { month: 'long', year: 'numeric' })} <span class="small">· paid ${money(sum(arr.filter((p) => p.dir !== 'in')))} · received ${money(sum(arr.filter((p) => p.dir === 'in')))}</span></h4>${arr.map((p) => payRow(p, !sc)).join('')}</div>`).join('')
+        : '<div class="empty">No payments here for this period.</div>'}</div>`;
+  }
+  function renderPays() {
+    const box = $('#view-pay'), keep = keepFocus(box), scopes = scopesFor(ui.pMode), split = scopes.length > 1;
+    const any = scopes.some((sc) => filteredPays(sc).length);
+    const bills = sortTodos(D.todos.filter((r) => r.bill && !r.done).filter(inScope(ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : null)));
+    const billCard = bills.length ? `<div class="card bills" id="payBills"><div class="card-head"><h3>🔁 Bills to pay</h3><span class="muted small">Tap Pay to log it — check number filled in for you</span></div>
+      ${bills.slice(0, 8).map((r) => `<div class="mini b-${bucket(r)}"><span class="t" data-edit="${esc(r.id)}">${esc(r.title)}${r.bill.party ? ` <span class="muted small">to ${esc(r.bill.party)}</span>` : ''}</span><em>${esc(fmtDue(r) || 'Anytime')}</em><b>${r.bill.amount ? money(r.bill.amount) : ''}</b><button type="button" class="btn btn-sm btn-primary" data-done="${esc(r.id)}">Pay</button></div>`).join('')}</div>` : '';
+    const catOpts = [['all', 'Any category'], ...cats().map((c) => [c, c]), ['-', 'No category']];
+    box.innerHTML = `${billCard}<div class="card" id="payMain"><div class="tools">
+        <div class="addrow"><button class="btn btn-primary" type="button" data-new-pay="out">⬆ I paid…</button><button class="btn" type="button" data-new-pay="in">⬇ I received…</button><button class="btn" type="button" data-new-bill>🔁 New bill</button>
+          <input type="search" data-mic placeholder="Search name, memo, check #" value="${esc(ui.pq)}" data-pq aria-label="Search payments"></div>
+        <div class="filters">${seg('pMode', ui.pMode, MODES, 'modes')}</div>
+        <div class="filters">
+          <select data-sel="pRange" aria-label="Period">${[['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['lastyear', 'Last year'], ['all', 'All time']].map(([v, l]) => `<option value="${v}"${v === ui.pRange ? ' selected' : ''}>${l}</option>`).join('')}</select>
+          ${seg('pMethod', ui.pMethod, [['all', 'Any'], ['check', '🧾 Checks'], ['cash', '💵 Cash'], ['other', '💳 Other']])}
+          ${seg('pDir', ui.pDir, [['all', 'Both'], ['out', 'Paid'], ['in', 'Received']])}
+          <select data-sel="pCat" aria-label="Category">${catOpts.map(([v, l]) => `<option value="${esc(v)}"${(ui.pCat || 'all') === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+          ${any ? '<button type="button" class="linklike small" data-csv>⬇ Download CSV</button>' : ''}<button type="button" class="linklike small" data-report>📑 Year report</button>
+        </div></div>
+      <div class="${split ? 'split' : ''}">${scopes.map((sc) => payColumn(sc, split)).join('')}</div></div>`;
+    if (window.Voice) Voice.attach(box);
+    restoreFocus(box, keep);
+  }
+  function csv() {
+    const scope = ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : null;
+    const L = filteredPays(scope), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = [['Date', 'Paid/Received', 'Method', 'Check #', 'Name', 'Amount', 'For', 'Category', 'Memo', 'Photos']]
+      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
+    download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-payments-${scope ? scope + '-' : ''}${today()}.csv`);
+  }
+  // keep the cursor in a search/add box while the list redraws
+  function keepFocus(box) { const a = document.activeElement; return a && box.contains(a) && a.matches('[data-pq], #quickAdd input[name=q]') ? { sel: a.matches('[data-pq]') ? '[data-pq]' : '#quickAdd input[name=q]', v: a.value, p: a.selectionStart } : null; }
+  function restoreFocus(box, k) { if (!k) return; const i = $(k.sel, box); if (!i) return; i.value = k.v; i.focus(); try { i.setSelectionRange(k.p, k.p); } catch (_) { /* ignore */ } }
+
+
+  /* ---------- CALENDAR ---------- */
+  // every day a reminder shows up on between from..to (repeats and date ranges included)
+  function occurrences(r, from, to) {
+    if (!r.due) return [];
+    const len = Math.max(0, daysBetween(r.due, endOf(r))), out = [];
+    const rep = r.repeat && r.repeat !== 'none' && !r.done;
+    let s0 = r.due, n = 0;
+    while (s0 <= to && n < 1200) {
+      if (addDays(s0, len) >= from) for (let i = 0; i <= len; i++) { const d = addDays(s0, i); if (d >= from && d <= to) out.push({ d, first: i === 0, last: i === len }); }
+      if (!rep) break;
+      s0 = nextDue(s0, r.repeat); n++;
+    }
+    return out;
+  }
+  function calNav(dir) {
+    const m = ui.calMonth || today().slice(0, 7);
+    if (dir === 'today') { ui.calMonth = today().slice(0, 7); ui.calSel = today(); }
+    else { const d = new Date(m + '-15T12:00:00'); d.setMonth(d.getMonth() + (dir === 'prev' ? -1 : 1)); ui.calMonth = toISO(d).slice(0, 7); }
+    saveUi(); renderCal();
+  }
+  function renderCal() {
+    const box = $('#view-cal'), td = today();
+    const month = ui.calMonth || td.slice(0, 7), sel = ui.calSel || td;
+    const first = new Date(month + '-01T12:00:00'), ws = layout().week, gridStart = gridStartOf(month, ws);
+    const gridEnd = addDays(gridStart, 41);
+    const sc = ui.cScope === 'business' || ui.cScope === 'personal' ? ui.cScope : null;
+    const byDay = {};
+    D.todos.filter(inScope(sc)).filter((r) => !r.done || ui.showDone).forEach((r) => occurrences(r, gridStart, gridEnd).forEach((o) => (byDay[o.d] ||= []).push({ r, o })));
+    const holBy = {}; holsBetween(gridStart, gridEnd).forEach((h) => (holBy[h.d] ||= []).push(h));
+    const paysBy = {};
+    if (ui.calPays) D.pays.filter(inScope(sc)).forEach((p) => { if (p.date >= gridStart && p.date <= gridEnd) (paysBy[p.date] ||= []).push(p); });
+    const dows = dowNames(ws);
+    let cells = '';
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(gridStart, i), items = (byDay[d] || []).sort((a, b) => String(a.r.time || '99').localeCompare(String(b.r.time || '99')));
+      const ps = paysBy[d] || [], out = sum(ps.filter((p) => p.dir !== 'in')), inn = sum(ps.filter((p) => p.dir === 'in'));
+      const cls = ['cday', d.slice(0, 7) !== month ? 'other' : '', d === td ? 'today' : '', d === sel ? 'sel' : '', d < td && items.some((x) => !x.r.done && bucket(x.r) === 'overdue') ? 'late' : ''].join(' ');
+      cells += `<button type="button" class="${cls}" data-cal-day="${d}" aria-label="${esc(fmtDate(d, true))}${items.length ? ', ' + items.length + ' reminders' : ''}"><span class="cnum">${+d.slice(8)}</span>
+        <span class="cchips">${(holBy[d] || []).map((h) => `<span class="cchip hol${h.day > 1 ? ' cont' : ''}${h.day < h.len ? ' more' : ''}" title="${esc(holName(h))}">${h.day === 1 || d === gridStart ? `${h.icon} ${esc(h.name)}` : '&nbsp;'}</span>`).join('')}${items.slice(0, (holBy[d] || []).length ? 2 : 3).map(({ r, o }) => `<span class="cchip s-${r.scope === 'personal' ? 'personal' : 'business'}${r.done ? ' done' : ''}${o.first ? '' : ' cont'}${o.last ? '' : ' more'}">${o.first || d === gridStart ? esc(showTitle(r)) : '&nbsp;'}</span>`).join('')}${items.length > 3 ? `<span class="cplus">+${items.length - 3}</span>` : ''}</span>
+        ${ps.length ? `<span class="cpay">${out ? `<i class="neg">−${money(out).replace('.00', '')}</i>` : ''}${inn ? `<i class="pos">+${money(inn).replace('.00', '')}</i>` : ''}</span>` : ''}</button>`;
+    }
+    const dayItems = (byDay[sel] || []).map((x) => x.r);
+    const dayPays = D.pays.filter(inScope(sc)).filter((p) => p.date === sel);
+    box.innerHTML = `<div class="card cal" id="calGrid">
+      <div class="cal-head"><div class="cal-nav"><button type="button" class="btn btn-sm" data-cal-nav="prev" aria-label="Previous month">‹</button>
+        <h3>${first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h3><button type="button" class="btn btn-sm" data-cal-nav="next" aria-label="Next month">›</button>
+        <button type="button" class="btn btn-sm" data-cal-nav="today">Today</button></div>
+        <div class="filters">${seg('cScope', ui.cScope || 'all', [['all', 'All'], ['business', '💼 Business'], ['personal', '🏠 Personal']])}
+          <label class="tog"><input type="checkbox" data-cal-pays ${ui.calPays ? 'checked' : ''}> 💵 Payments</label>
+          <label class="tog"><input type="checkbox" data-show-done ${ui.showDone ? 'checked' : ''}> Done</label></div></div>
+      <div class="cgrid">${dows.map((w) => `<span class="cdow">${esc(w)}</span>`).join('')}${cells}</div>
+      <div class="cal-legend muted small"><span class="cchip s-business">💼 Business</span><span class="cchip s-personal">🏠 Personal</span>${holShow() ? '<span class="cchip hol">🎉 Holiday</span>' : ''}</div></div>
+      <div class="card" id="calDay"><div class="card-head"><h3>${esc(new Date(sel + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }))}</h3>
+        <span class="set-row"><button type="button" class="btn btn-sm btn-primary" data-cal-add="todo">＋ Reminder</button><button type="button" class="btn btn-sm" data-cal-add="pay">＋ Payment</button></span></div>
+        ${(holBy[sel] || []).map((h) => `<div class="mini ev"><span class="ev-i">${h.icon}</span><span class="t">${esc(holName(h))}${h.note && h.day === 1 ? `<small class="muted"> · ${esc(h.note)}</small>` : ''}</span><button type="button" class="btn btn-sm" data-hol-remind="${h.k}|${h.d}">＋ Remind me</button></div>`).join('')}
+        ${dayItems.length ? dayItems.map((r) => todoRow(r, true)).join('') : (holBy[sel] ? '' : '<p class="muted small">No reminders on this day.</p>')}
+        ${dayPays.length ? `<div class="group"><h4>💵 Payments</h4>${dayPays.map((p) => payRow(p, true)).join('')}</div>` : ''}</div>`;
+  }
+
+
+  /* ---------- SNOOZE ---------- */
+  async function snoozeDialog(id) {
+    const r = D.todos.find((x) => x.id === id); if (!r) return;
+    const now = new Date(), hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const in1 = new Date(now.getTime() + 3600e3); in1.setMinutes(Math.ceil(in1.getMinutes() / 15) * 15, 0, 0);
+    const nextDow = (dow) => { const d = new Date(today() + 'T12:00:00'); d.setDate(d.getDate() + (((dow - d.getDay() + 7) % 7) || 7)); return toISO(d); };
+    const inMonth = (() => { const d = new Date(today() + 'T12:00:00'); d.setMonth(d.getMonth() + 1); return toISO(d); })();
+    const choices = [['⏱️ In 1 hour', toISO(in1), hm(in1)], ...(now.getHours() < 17 ? [['🌆 This evening', today(), '18:00']] : []), ['🌅 Tomorrow morning', addDays(today(), 1), '09:00'],
+      ['📆 In 3 days', addDays(today(), 3), r.time || ''], ['🛋️ This weekend', nextDow(6), r.time || ''], ['🗓️ Next Monday', nextDow(1), r.time || ''], ['➡️ In a month', inMonth, r.time || '']];
+    const go = (c) => {
+      const x = clone(r), len = x.end && x.due && x.end > x.due ? daysBetween(x.due, x.end) : 0;
+      x.due = c[1]; x.time = c[2]; x.end = len ? addDays(c[1], len) : ''; upsert('todos', x);
+      toast(`Snoozed to ${fmtDue(x)} ⏰`, 'ok', { label: 'Undo', fn: () => upsert('todos', r) });
+    };
+    const body = document.createElement('div');
+    body.innerHTML = `<p class="muted">Move <b>${esc(showTitle(r))}</b> to:</p><div class="snooze">${choices.map((c, i) => `<button type="button" class="btn" data-sz="${i}">${c[0]} <span class="muted small">${esc(dayWord(c[1]))}${c[2] ? ' · ' + esc(fmtTime(c[2])) : ''}</span></button>`).join('')}</div>
+      <label class="field" style="margin-top:10px"><span>Or pick a day</span><input type="date" id="szDate" value="${esc(r.due && r.due > today() ? r.due : addDays(today(), 1))}"></label>`;
+    body.addEventListener('click', (e) => { const b = e.target.closest('[data-sz]'); if (!b) return; closeModal(null); go(choices[+b.dataset.sz]); });
+    const day = await modal({ title: '⏰ Snooze', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Move to that day', cls: 'btn-primary', value: (b) => $('#szDate', b).value }] });
+    if (day) go([null, day, r.time || '']);
+  }
+
+  /* ---------- SEARCH EVERYTHING ---------- */
+  function searchDialog() {
+    const body = document.createElement('div');
+    body.innerHTML = `<input type="search" id="sq" data-mic placeholder="Search reminders, payments, birthdays, notes, check numbers…" autocomplete="off"><div class="sres" id="sres"></div>`;
+    if (window.Voice) Voice.attach(body);
+    const run = () => {
+      const q = $('#sq', body).value.trim().toLowerCase(), box = $('#sres', body);
+      if (!q) { box.innerHTML = '<p class="muted small">Type a word, a name, an amount or a check number.</p>'; return; }
+      const words = q.split(/\s+/), hit = (txt) => words.every((w) => txt.toLowerCase().includes(w));
+      const T = D.todos.filter((r) => hit([r.title, r.notes, r.cat, (r.steps || []).map((x) => x.t).join(' '), r.bill && r.bill.party, r.due, fmtDue(r), r.special].join(' ')))
+        .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9').localeCompare(String(b.due || '9'))).slice(0, 25);
+      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1]].join(' ')))
+        .sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
+      const H = window.Joy ? holsBetween(today(), addDays(today(), 400)).filter((h) => h.day === 1 && hit(h.name)).slice(0, 4) : [];
+      box.innerHTML = (T.length ? `<h4>🔮 Reminders</h4>${T.map((r) => `<button type="button" class="sitem" data-s-todo="${esc(r.id)}"><span>${r.done ? '✅' : r.special === 'birthday' ? '🎂' : '🔮'}</span><b>${esc(showTitle(r))}</b><em>${esc(fmtDue(r) || 'Anytime')}</em></button>`).join('')}` : '')
+        + (P.length ? `<h4>💵 Payments</h4>${P.map((p) => `<button type="button" class="sitem" data-s-pay="${esc(p.id)}"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}${p.checkNo ? ' · #' + esc(p.checkNo) : ''}</b><em>${esc(fmtDate(p.date, true))} · ${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</em></button>`).join('')}` : '')
+        + (H.length ? `<h4>🎉 Holidays</h4>${H.map((h) => `<div class="sitem"><span>${h.icon}</span><b>${esc(h.name)}</b><em>${esc(fmtDate(h.d, true))}</em></div>`).join('')}` : '')
+        || '<p class="muted">Nothing found.</p>';
+    };
+    body.addEventListener('input', run);
+    body.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-s-todo]'), p = e.target.closest('[data-s-pay]');
+      if (t) { const r = D.todos.find((x) => x.id === t.dataset.sTodo); closeModal(null); setTimeout(() => todoDialog(r), 30); }
+      if (p) { const r = D.pays.find((x) => x.id === p.dataset.sPay); closeModal(null); setTimeout(() => payDialog(r), 30); }
+    });
+    modal({ title: '🔍 Search everything', body, buttons: [{ label: 'Close', value: null, cls: 'btn-ghost' }] });
+    run(); setTimeout(() => $('#sq', body).focus(), 60);
+  }
+
+  /* ---------- YEAR REPORT ---------- */
+  function yearData(y, sc) {
+    const L = D.pays.filter((p) => (p.date || '').slice(0, 4) === String(y)).filter(inScope(sc));
+    const out = L.filter((p) => p.dir !== 'in'), inn = L.filter((p) => p.dir === 'in');
+    const group = (arr, key) => { const g = {}; arr.forEach((p) => { const k = key(p); g[k] = round2((g[k] || 0) + (+p.amount || 0)); }); return Object.entries(g).sort((a, b) => b[1] - a[1]); };
+    const months = [...Array(12)].map((_, i) => { const m = `${y}-${pad(i + 1)}`, x = L.filter((p) => p.date.slice(0, 7) === m); return [new Date(y, i, 15).toLocaleDateString(undefined, { month: 'long' }), sum(x.filter((p) => p.dir !== 'in')), sum(x.filter((p) => p.dir === 'in'))]; });
+    return { L, out, inn, paid: sum(out), got: sum(inn), byCatOut: group(out, (p) => p.cat || 'No category'), byCatIn: group(inn, (p) => p.cat || 'No category'),
+      byMethod: group(out, (p) => (METHODS[p.method] || METHODS.other)[1]), byScope: group(out, (p) => (SCOPES[p.scope] || SCOPES.business)[1]), months, checks: out.filter((p) => p.method === 'check').sort((a, b) => (+a.checkNo || 0) - (+b.checkNo || 0) || a.date.localeCompare(b.date)) };
+  }
+  function reportHTML(y, sc) {
+    const R = yearData(y, sc), t = (rows, h) => `<table><thead><tr>${h.map((x, i) => `<th${i ? ' class="n"' : ''}>${x}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td${i ? ' class="n"' : ''}>${c}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${h.length}" class="muted">Nothing</td></tr>`}</tbody></table>`;
+    return `<div class="rep"><h2>${y} payments${sc ? ' — ' + SCOPES[sc][1] : ''}</h2><p class="muted small">Made with Remember-All on ${esc(new Date().toLocaleDateString())}</p>
+      <div class="rep-tot"><div><span>Paid</span><b>${money(R.paid)}</b></div><div><span>Received</span><b>${money(R.got)}</b></div><div><span>Net</span><b>${money(round2(R.got - R.paid))}</b></div><div><span>Payments</span><b>${R.L.length}</b></div></div>
+      <div class="rep-grid"><div><h3>Paid by category</h3>${t(R.byCatOut.map(([k, v]) => [esc(k), money(v)]), ['Category', 'Paid'])}</div>
+      <div><h3>Received by category</h3>${t(R.byCatIn.map(([k, v]) => [esc(k), money(v)]), ['Category', 'Received'])}</div>
+      <div><h3>Paid by method</h3>${t(R.byMethod.map(([k, v]) => [esc(k), money(v)]), ['Method', 'Paid'])}</div>
+      ${sc ? '' : `<div><h3>Business / personal</h3>${t(R.byScope.map(([k, v]) => [esc(k), money(v)]), ['For', 'Paid'])}</div>`}</div>
+      <h3>By month</h3>${t(R.months.filter((m) => m[1] || m[2]).map((m) => [m[0], money(m[1]), money(m[2]), money(round2(m[2] - m[1]))]), ['Month', 'Paid', 'Received', 'Net'])}
+      <h3>Checks written (${R.checks.length})</h3>${t(R.checks.map((p) => [esc(p.checkNo ? '#' + p.checkNo : '—') + ' · ' + esc(fmtDate(p.date, true)), esc(p.party || ''), esc(p.cat || ''), money(p.amount)]), ['Check', 'To', 'Category', 'Amount'])}</div>`;
+  }
+  async function reportDialog() {
+    const years = [...new Set([today().slice(0, 4), ...D.pays.map((p) => (p.date || '').slice(0, 4)).filter(Boolean)])].sort().reverse();
+    let y = ui.repYear && years.includes(ui.repYear) ? ui.repYear : (new Date().getMonth() < 3 && years.includes(String(+today().slice(0, 4) - 1)) ? String(+today().slice(0, 4) - 1) : years[0]);
+    let sc = null;
+    const body = document.createElement('div');
+    const paint = () => { body.innerHTML = `<div class="filters"><select id="repY">${years.map((x) => `<option${x === y ? ' selected' : ''}>${x}</option>`).join('')}</select>
+      <div class="seg" id="repS"><button type="button" data-v="" class="${!sc ? 'on' : ''}">All</button><button type="button" data-v="business" class="${sc === 'business' ? 'on' : ''}">💼 Business</button><button type="button" data-v="personal" class="${sc === 'personal' ? 'on' : ''}">🏠 Personal</button></div>
+      <button type="button" class="btn btn-sm" id="repPrint">🖨️ Print / save as PDF</button><button type="button" class="btn btn-sm" id="repCsv">⬇ Excel (CSV)</button></div>${reportHTML(y, sc)}`; };
+    paint();
+    body.addEventListener('change', (e) => { if (e.target.id === 'repY') { y = e.target.value; ui.repYear = y; saveUi(); paint(); } });
+    body.addEventListener('click', (e) => {
+      const b = e.target.closest('#repS button'); if (b) { sc = b.dataset.v || null; paint(); return; }
+      if (e.target.closest('#repPrint')) {
+        const w = window.open('', '_blank'); if (!w) { toast('Allow pop-ups to print the report.', 'err'); return; }
+        w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Remember-All ${y} report</title><style>body{font:14px system-ui,Segoe UI,Arial;color:#222;margin:28px}h2{margin:0}h3{margin:18px 0 6px;font-size:15px}.muted{color:#777}.small{font-size:12px}table{width:100%;border-collapse:collapse;margin-bottom:6px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #ddd}.n{text-align:right}.rep-tot{display:flex;gap:24px;margin:14px 0}.rep-tot span{display:block;color:#777;font-size:12px}.rep-tot b{font-size:20px}.rep-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}</style></head><body>${reportHTML(y, sc)}<script>setTimeout(()=>print(),300)<\/script></body></html>`);
+        w.document.close(); return;
+      }
+      if (e.target.closest('#repCsv')) {
+        const R = yearData(y, sc), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`, rows = [[`Remember-All ${y} report${sc ? ' — ' + SCOPES[sc][1] : ''}`], [], ['Paid', R.paid], ['Received', R.got], ['Net', round2(R.got - R.paid)], [], ['Paid by category', 'Amount'], ...R.byCatOut, [], ['Received by category', 'Amount'], ...R.byCatIn, [], ['Paid by method', 'Amount'], ...R.byMethod, [], ['Month', 'Paid', 'Received', 'Net'], ...R.months.map((m) => [m[0], m[1], m[2], round2(m[2] - m[1])]), [],
+          ['Date', 'Paid/Received', 'Method', 'Check #', 'Name', 'Amount', 'For', 'Category', 'Memo'], ...R.L.sort((a, b) => a.date.localeCompare(b.date)).map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || ''])];
+        download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-${y}-report${sc ? '-' + sc : ''}.csv`);
+      }
+    });
+    await modal({ title: '📑 Year report', body, wide: true, buttons: [{ label: 'Close', value: null, cls: 'btn-primary' }] });
+  }
+
+  /* ---------- HOLIDAYS, BIRTHDAYS, ANIMATION ---------- */
+  const holHidden = () => ((D.cfg && D.cfg.holHidden) || []);
+  const holShow = () => !(D.cfg && D.cfg.holShow === false);
+  // your own holidays + changes to the built-in ones live in the synced settings
+  let holSig = '';
+  function holConfigure() {
+    if (!window.Joy) return;
+    const c = D.cfg || {}, sig = JSON.stringify([c.holCustom, c.holEdits]);
+    if (sig !== holSig) { holSig = sig; Joy.configure({ custom: c.holCustom || [], edits: c.holEdits || {} }); }
+  }
+  const holsBetween = (a, b) => { holConfigure(); return window.Joy && holShow() ? Joy.between(a, b, holHidden()) : []; };
+  const holName = (h) => h.len > 1 ? `${h.name} — day ${h.day} of ${h.len}` : h.name;
+  function startFx() {
+    if (!window.Joy) return;
+    holConfigure();
+    const c = D.cfg || {};
+    Joy.start($('.top'), { season: c.fxSeason !== false, holiday: c.fxHoliday !== false, hidden: holHidden() });
+  }
+  function eventsSoon(days = 60) {
+    const to = addDays(today(), days), out = holsBetween(today(), to).filter((h) => h.day === 1 || h.d === today())
+      .map((h) => ({ d: h.d, icon: h.icon, name: h.day === 1 ? h.name + (h.len > 1 ? ` (${h.len} days)` : '') : holName(h), note: h.day === 1 ? h.note : '', hol: h.k }));
+    D.todos.filter((r) => r.special && !r.done && r.due).forEach((r) => occurrences(r, today(), to).forEach((o) => out.push({ d: o.d, icon: r.special === 'birthday' ? '🎂' : '💍', name: (() => { const y = r.born ? +o.d.slice(0, 4) - +r.born : 0; return r.special === 'birthday' ? `${r.title}’s birthday${y > 0 ? ` (turns ${y})` : ''}` : `${r.title} anniversary${y > 0 ? ` (${y} years)` : ''}`; })(), id: r.id })));
+    return out.sort((a, b) => a.d.localeCompare(b.d));
+  }
+  function holidayCard() {
+    holConfigure();
+    const c = D.cfg || {}, hid = holHidden(), td = today();
+    const sn = window.Joy ? Joy.season() : null, hd = window.Joy ? Joy.holiday(new Date(), hid) : null;
+    const people = D.todos.filter((r) => r.special).sort((a, b) => String(a.due).localeCompare(String(b.due)));
+    const list = window.Joy ? Joy.list.map((h) => ({ h, next: Joy.nextOf(h, td) })).sort((a, b) => (a.next || '9').localeCompare(b.next || '9')) : [];
+    return `<h3>🎉 Holidays, birthdays & decorations</h3>
+      <div class="set-row"><label class="tog"><input type="checkbox" data-cfg="holShow" ${holShow() ? 'checked' : ''}> Show holidays on the calendars and Home</label></div>
+      <div class="set-row"><label class="tog"><input type="checkbox" data-cfg="fxSeason" ${c.fxSeason !== false ? 'checked' : ''}> Seasonal animation in the top bar${sn ? ` <span class="muted small">(now: ${esc(sn.name)})</span>` : ''}</label></div>
+      <div class="set-row"><label class="tog"><input type="checkbox" data-cfg="fxHoliday" ${c.fxHoliday !== false ? 'checked' : ''}> Holiday decorations in the top bar${hd ? ` <span class="muted small">(now: ${esc(hd.name)})</span>` : ''}</label></div>
+      <details class="more" ${ui.holOpen === false ? '' : 'open'} data-hol-details><summary>📅 My holidays — ${list.length - hid.length} shown of ${list.length} · add, change or remove</summary>
+        <div class="set-row" style="margin-bottom:8px"><button type="button" class="btn btn-sm btn-primary" data-hol-edit="">＋ Add a holiday</button><span class="muted small">Untick to hide one; ✎ to rename it or change its icon or days.</span></div>
+        <div class="hol-rows">${list.map(({ h, next }) => `<div class="hol-row${hid.includes(h.k) ? ' off' : ''}"><label class="tog"><input type="checkbox" data-hol="${h.k}" ${hid.includes(h.k) ? '' : 'checked'} aria-label="Show ${esc(h.name)}"></label>
+          <span class="hol-i">${h.icon}</span><span class="hol-n">${esc(h.name)}${h.mine ? ' <em class="tag">yours</em>' : h.edited ? ' <em class="tag">changed</em>' : ''}<small class="muted">${next ? esc(fmtDate(next, true)) : 'no date set'}${(h.days || 1) > 1 ? ` · ${h.days} days` : ''}</small></span>
+          <button type="button" class="ic" data-hol-edit="${h.k}" title="Change" aria-label="Change ${esc(h.name)}">✎</button>${h.mine ? `<button type="button" class="ic x" data-hol-del="${h.k}" title="Delete" aria-label="Delete ${esc(h.name)}">🗑</button>` : ''}</div>`).join('')}</div></details>
+      <h4>Birthdays & anniversaries</h4>
+      ${people.length ? people.map((r) => `<div class="mini"><span class="t" data-edit="${esc(r.id)}">${esc(showTitle(r))}</span><em>${esc(fmtDate(r.due))}</em></div>`).join('') : '<p class="muted small">None yet. They repeat every year and never go overdue.</p>'}
+      <div class="set-row" style="margin-top:8px"><button type="button" class="btn btn-sm btn-primary" data-new-bday="birthday">🎂 Add a birthday</button><button type="button" class="btn btn-sm" data-new-bday="anniversary">💍 Add an anniversary</button></div>`;
+  }
+  const HOL_ICONS = ['🎉', '🎊', '🕎', '✡️', '🎄', '🎁', '🕯️', '🪔', '🌙', '🕌', '⛪', '✝️', '🧧', '🏮', '🎆', '🎃', '🦃', '💐', '💕', '🍀', '🌸', '🌼', '🎂', '🎭', '🏪', '⭐', '🌶️', '🪅', '🎖️', '📚', '🏖️'];
+  async function holidayDialog(k) {
+    holConfigure();
+    const c = D.cfg || {}, custom = clone(c.holCustom || []), edits = clone(c.holEdits || {});
+    const base = k ? Joy.list.find((x) => x.k === k) : null, builtin = base && !base.mine;
+    const orig = builtin ? Joy.HOL.find((x) => x.k === k) : null;
+    const mine = base && base.mine ? custom.find((x) => x.k === k) : null;
+    const h = mine || { k: 'h_' + uid().slice(0, 8), name: '', icon: '🎉', days: 1, rule: { type: 'fixed', m: new Date().getMonth() + 1, d: new Date().getDate() }, fx: true, fxBefore: 3 };
+    const cur = builtin ? { name: base.name, icon: base.icon, days: base.days || 1, fx: !!base.fx } : h;
+    const r = h.rule || {};
+    const months = [...Array(12)].map((_, i) => new Date(2026, i, 1).toLocaleDateString(undefined, { month: 'long' }));
+    const days = dowNames(0, 'long');
+    const o = (arr, v) => arr.map(([a, b]) => `<option value="${esc(a)}"${String(a) === String(v) ? ' selected' : ''}>${esc(b)}</option>`).join('');
+    const CALS = [['hebrew', 'Jewish (Hebrew) calendar'], ['islamic-umalqura', 'Islamic calendar'], ['chinese', 'Chinese (lunar) calendar']];
+    let dates = [...(r.type === 'dates' ? r.list || [] : [])];
+    const body = document.createElement('div');
+    body.innerHTML = `<div class="form-grid">
+        <label class="field span-2"><span>Name *</span><input name="name" data-mic value="${esc(cur.name)}" placeholder="e.g. Hanukkah, Diwali, Shop anniversary"></label>
+        <label class="field"><span>Icon</span><input name="icon" value="${esc(cur.icon)}" maxlength="8"></label>
+        <label class="field"><span>How many days</span><input name="days" type="number" min="1" max="31" value="${esc(cur.days || 1)}"></label>
+      </div>
+      <div class="emoji-pick">${HOL_ICONS.map((e) => `<button type="button" data-emo="${e}">${e}</button>`).join('')}</div>
+      ${builtin ? `<p class="muted small" style="margin-top:12px">📅 The date is worked out by the app each year (next: <b>${esc(fmtDate(Joy.nextOf(base, today()), true))}</b>)${base.note ? ' — ' + esc(base.note) : ''}. You can change its name, icon and length, or hide it.</p>`
+        : `<div class="field" style="margin-top:12px"><span>When is it?</span><select name="type">${o([['fixed', 'Same date every year'], ['nth', 'A weekday in a month (like 2nd Sunday of May)'], ['cal', 'A date in another calendar (Jewish, Islamic, Chinese)'], ['dates', 'Only on dates I pick']], r.type || 'fixed')}</select></div>
+        <div class="form-grid" data-t="fixed"><label class="field"><span>Month</span><select name="fm">${o(months.map((m, i) => [i + 1, m]), r.type === 'fixed' ? r.m : 1)}</select></label><label class="field"><span>Day</span><input name="fd" type="number" min="1" max="31" value="${esc(r.type === 'fixed' ? r.d : 1)}"></label></div>
+        <div class="form-grid g3" data-t="nth"><label class="field"><span>Which</span><select name="nn">${o([[1, '1st'], [2, '2nd'], [3, '3rd'], [4, '4th'], [-1, 'Last']], r.type === 'nth' ? r.n : 1)}</select></label><label class="field"><span>Weekday</span><select name="nd">${o(days.map((d, i) => [i, d]), r.type === 'nth' ? r.dow : 0)}</select></label><label class="field"><span>Month</span><select name="nm">${o(months.map((m, i) => [i + 1, m]), r.type === 'nth' ? r.m : 1)}</select></label></div>
+        <div class="form-grid g3" data-t="cal"><label class="field"><span>Calendar</span><select name="cc">${o(CALS, r.cal || 'hebrew')}</select></label><label class="field"><span>Month</span><select name="cm"></select></label><label class="field"><span>Day</span><input name="cd" type="number" min="1" max="30" value="${esc(r.day || 1)}"></label></div>
+        <div data-t="dates"><div class="addrow"><input type="date" name="dd"><button type="button" class="btn btn-sm" data-date-add>＋ Add date</button></div><div class="date-chips"></div><p class="muted small">Add each year’s date (for holidays whose date the app can’t work out, like Diwali).</p></div>`}
+      <div class="set-row" style="margin-top:8px"><label class="tog"><input type="checkbox" name="fx" ${cur.fx ? 'checked' : ''}> Decorate the top bar around it</label></div>
+      <p class="preview muted" data-preview></p><p class="err small" data-err></p>`;
+    const F = (n) => body.querySelector(`[name="${n}"]`);
+    const fillCalMonths = () => { if (!F('cc')) return; const ms = Joy.calMonths(F('cc').value); F('cm').innerHTML = o(ms.map((m) => [m, m]), r.month || ms[0]); };
+    const rule = () => {
+      const t = F('type') ? F('type').value : '';
+      if (t === 'fixed') return { type: t, m: +F('fm').value, d: +F('fd').value };
+      if (t === 'nth') return { type: t, n: +F('nn').value, dow: +F('nd').value, m: +F('nm').value };
+      if (t === 'cal') return { type: t, cal: F('cc').value, month: F('cm').value, day: +F('cd').value };
+      if (t === 'dates') return { type: t, list: [...dates].sort() };
+      return null;
+    };
+    const paint = () => {
+      const t = F('type') ? F('type').value : '';
+      $$('[data-t]', body).forEach((x) => x.classList.toggle('hidden', x.dataset.t !== t));
+      const dc = body.querySelector('.date-chips'); if (dc) dc.innerHTML = dates.sort().map((d, i) => `<span class="cat-chip">${esc(fmtDate(d, true))} <button type="button" class="ic x" data-date-del="${i}" aria-label="Remove">✕</button></span>`).join('');
+      // preview the next date
+      let nx = '';
+      if (builtin) nx = Joy.nextOf(base, today());
+      else { const tmp = { rule: rule(), date: (y) => Joy.ruleDate(rule(), y) }; nx = Joy.nextOf(tmp, today()); }
+      const n = Math.max(1, +F('days').value || 1);
+      body.querySelector('[data-preview]').innerHTML = nx ? `Next: <b>${esc(fmtDate(nx, true))}</b>${n > 1 ? ` to ${esc(fmtDate(addDays(nx, n - 1), true))}` : ''}` : 'Next: <b>no date found</b> — check the date.';
+    };
+    fillCalMonths();
+    body.addEventListener('change', (e) => { if (e.target.name === 'cc') fillCalMonths(); paint(); });
+    body.addEventListener('input', paint);
+    body.addEventListener('click', (e) => {
+      const em = e.target.closest('[data-emo]'); if (em) { F('icon').value = em.dataset.emo; return; }
+      if (e.target.closest('[data-date-add]')) { const v = F('dd').value; if (v && !dates.includes(v)) dates.push(v); F('dd').value = ''; paint(); return; }
+      const dd = e.target.closest('[data-date-del]'); if (dd) { dates.splice(+dd.dataset.dateDel, 1); paint(); }
+    });
+    if (window.Voice) Voice.attach(body);
+    paint();
+    const buttons = [{ label: 'Cancel', value: null, cls: 'btn-ghost' }];
+    if (builtin && edits[k]) buttons.push({ label: 'Back to original', value: 'reset', cls: '' });
+    if (mine) buttons.push({ label: 'Delete', value: 'delete', cls: 'btn-danger' });
+    buttons.push({ label: base ? 'Save' : 'Add holiday', cls: 'btn-primary', value: 'save', validate: (b) => {
+      const er = b.querySelector('[data-err]'); er.textContent = '';
+      if (!F('name').value.trim()) { F('name').focus(); return false; }
+      if (!builtin) { const ru = rule(); if (ru.type === 'dates' && !ru.list.length) { er.textContent = 'Add at least one date.'; return false; } if (ru.type !== 'dates' && !Joy.nextOf({ rule: ru, date: (y) => Joy.ruleDate(ru, y) }, today())) { er.textContent = 'That date doesn’t exist — check the month and day.'; return false; } }
+      return true;
+    } });
+    const res = await modal({ title: base ? `${cur.icon} Change holiday` : '🎉 Add a holiday', body, buttons });
+    if (!res) return;
+    if (res === 'reset') { delete edits[k]; setCfg({ holEdits: edits }); }
+    else if (res === 'delete') { if (!(await confirmBox('Delete this holiday?', `“${esc(h.name)}” is removed from your calendars.`, 'Delete', true))) return; setCfg({ holCustom: custom.filter((x) => x.k !== k) }); }
+    else if (builtin) {
+      const e = {}; const nm = F('name').value.trim(), ic = F('icon').value.trim(), dy = Math.max(1, +F('days').value || 1);
+      if (nm !== orig.name) e.name = nm; if (ic && ic !== orig.icon) e.icon = ic; if (dy !== (orig.days || 1)) e.days = dy; if (!F('fx').checked && orig.fx) e.fx = false;
+      if (Object.keys(e).length) edits[k] = e; else delete edits[k];
+      setCfg({ holEdits: edits });
+    } else {
+      const rec = { k: h.k, name: F('name').value.trim(), icon: F('icon').value.trim() || '🎉', days: Math.max(1, +F('days').value || 1), rule: rule(), fx: F('fx').checked, fxBefore: 3 };
+      const i = custom.findIndex((x) => x.k === h.k); if (i >= 0) custom[i] = rec; else custom.push(rec);
+      const hidden = holHidden().filter((x) => x !== rec.k);
+      setCfg({ holCustom: custom, holHidden: hidden });
+    }
+    holSig = ''; holConfigure(); startFx(); ui.holOpen = true; saveUi(); refresh();
+    toast(res === 'delete' ? 'Holiday deleted' : res === 'reset' ? 'Back to the original' : 'Holiday saved 🎉', 'ok');
+  }
+
+
+  function customizeCard() {
+    const L = layout();
+    const row = (list, k, label, icon, opts = {}) => `<div class="ord-row${opts.locked ? ' locked' : ''}" ${opts.locked ? '' : `draggable="true" data-drag="${list}" data-key="${k}"`}>
+      <span class="ord-grip" aria-hidden="true">${opts.locked ? '🔒' : '⋮⋮'}</span><span class="ord-name">${icon} ${esc(label)}${opts.note ? ` <em class="muted small">${opts.note}</em>` : ''}</span>
+      ${opts.locked ? '' : `<button type="button" class="btn btn-sm" data-ord="${list}" data-key="${k}" data-dir="-1" aria-label="Move ${esc(label)} up">▲</button><button type="button" class="btn btn-sm" data-ord="${list}" data-key="${k}" data-dir="1" aria-label="Move ${esc(label)} down">▼</button>`}
+      ${opts.noHide ? '<span class="ord-show muted small">always on</span>' : opts.locked ? '' : `<label class="ord-show tog"><input type="checkbox" data-show="${list}" data-key="${k}" ${opts.shown ? 'checked' : ''}> Show</label>`}</div>`;
+    return `<h3>🎨 Customize</h3><p class="muted small">Make Remember-All yours. These choices are shared with your other devices. Drag the rows (on a computer) or use ▲ ▼.</p>
+      <div class="cust-grid"><div><h4>Tabs</h4><div class="ord" data-list="tabs">${row('tabs', 'home', 'Home', '🔮', { locked: true, note: 'always first' })}${L.tabs.map((t) => row('tabs', t, TABDEF[t][1], TABDEF[t][0], { shown: !L.hidden.includes(t), noHide: t === 'settings' })).join('')}</div></div>
+      <div><h4>Home screen</h4><div class="ord" data-list="home">${L.home.map((k) => row('home', k, HOMEDEF[k][1], HOMEDEF[k][0], { shown: !L.homeHidden.includes(k) })).join('')}</div></div></div>
+      <h4>Color</h4><div class="swatches">${Object.entries(ACCENTS).map(([k, a]) => `<button type="button" class="swatch${L.accent === k ? ' on' : ''}" data-accent="${k}" style="--c:${a[3]};--c2:${a[1]}" title="${a[0]}"><i></i>${a[0]}</button>`).join('')}</div>
+      <div class="cust-grid"><div><h4>Glass ball on Home</h4>${seg('ball', L.ball, [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']], 'cust')}</div>
+      <div><h4>Weeks start on</h4>${seg('week', String(L.week), [['0', dowNames(0, 'long')[0]], ['1', dowNames(1, 'long')[0]]], 'cust')}</div>
+      <div><h4>Text size <span class="muted small" style="text-transform:none">(this device only)</span></h4><div class="seg" data-zoom-seg>${[['s', 'Small'], ['m', 'Normal'], ['l', 'Large'], ['xl', 'Extra large']].map(([v, l]) => `<button type="button" data-zoom="${v}" class="${zoomKey() === v ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
+      <h4>Sizes</h4><p class="muted small">Every box has a handle in its bottom-right corner ◢ — drag it to make the box taller or shorter (double-tap it to undo). On Home, ⇤⇥ in a box’s top corner switches it between half and full width.</p>
+      <div class="set-row" style="margin-top:10px"><button type="button" class="btn btn-sm" data-sizes-reset>Reset all box sizes</button><button type="button" class="btn btn-sm" data-cust-reset>Reset to the original look</button></div>`;
+  }
+  function moveIn(list, key, dir, beforeKey) {
+    const L = layout(), name = list === 'tabs' ? 'tabs' : 'home', arr = [...L[name]], i = arr.indexOf(key); if (i < 0) return;
+    arr.splice(i, 1);
+    if (beforeKey !== undefined) { let j = arr.indexOf(beforeKey); if (j < 0) j = arr.length; else if (L[name].indexOf(beforeKey) > i) j++; arr.splice(j, 0, key); }
+    else arr.splice(Math.max(0, Math.min(arr.length, i + dir)), 0, key);
+    setLayout({ [name]: arr });
+  }
+
+  /* ---------- SETTINGS ---------- */
+  function renderSettings() {
+    const box = $('#view-settings'), last = (() => { try { return localStorage.getItem('ra.lastBackup'); } catch (_) { return null; } })();
+    box.innerHTML = `
+      <div class="card set-card" id="custCard">${customizeCard()}</div>
+      <div class="card set-card" id="holCard">${holidayCard()}</div>
+      <div class="card set-card" id="catCard"><h3>🏷️ Categories</h3><p class="muted small">Used for reminders and payments, and for the totals in Payments and the year report.</p>
+        <div class="cat-edit">${cats().map((c, i) => `<span class="cat-e"><input value="${esc(c)}" data-cat-ren="${i}" aria-label="Category name"><button type="button" class="ic x" data-cat-del="${i}" title="Remove" aria-label="Remove ${esc(c)}">✕</button></span>`).join('')}</div>
+        <div class="addrow" style="margin-top:8px"><input id="catNew" placeholder="New category" data-mic><button type="button" class="btn btn-sm" data-cat-add>＋ Add</button><button type="button" class="linklike small" data-cat-reset>Use the starter list</button></div></div>
+      <div class="card set-card" id="syncCard"></div>
+      <div class="card set-card" id="gcalCard"></div>
+      <div class="card set-card"><h3>🎤 Speaking</h3>
+        <p class="muted">${window.Voice && Voice.supported ? 'Tap 🎤 next to a box to speak instead of typing, or <b>🎤 Say it</b> in a reminder or payment to fill the whole form from one sentence.' : 'Speech typing isn’t available in this browser — use Chrome, or the 🎤 on your phone’s keyboard.'}</p>
+        <label class="field" style="max-width:280px"><span>Language I speak</span><select id="setLang">${[['en-US', 'English (US)'], ['es-US', 'Español (EE. UU.)'], ['es-MX', 'Español (México)'], ['en-GB', 'English (UK)']].map(([v, l]) => `<option value="${v}"${(localStorage.getItem('ra.voiceLang') || 'en-US') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <p class="muted small">Dates, amounts and check numbers are understood best in English; in Spanish the words are typed for you.</p></div>
+      <div class="card set-card"><h3>💾 Backups</h3>
+        <p class="muted">A backup is a file with all your reminders and payments. Keep one somewhere safe now and then (Google Drive, e-mail to yourself). ${last ? `Last backup on this device: ${esc(new Date(+last).toLocaleString())}.` : '<b>No backup yet on this device.</b>'}</p>
+        <div class="set-row"><button class="btn btn-primary" type="button" id="btnBackup">⬇ Download backup</button><button class="btn" type="button" id="btnRestore">⬆ Restore from backup</button></div></div>
+      <div class="card set-card"><h3>🔒 Security</h3>
+        <p class="muted">Everything is encrypted with your Remember-All password — on this device and in the cloud. A forgotten password can’t be recovered, so keep it written down somewhere safe.</p>
+        <label class="field" style="max-width:280px"><span>Lock automatically after</span><select id="setAutoLock">${[[0, 'Never'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].map(([v, l]) => `<option value="${v}"${+D.prefs.autoLock === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <div class="set-row"><button class="btn" type="button" id="btnChangePw">Change password</button><button class="btn" type="button" data-lock>🔒 Lock now</button></div></div>
+      <div class="card set-card"><h3>📲 Put it on your home screen</h3>
+        <p><b>iPhone:</b> open this page in Safari → Share button → <b>Add to Home Screen</b>.<br><b>Android:</b> open it in Chrome → ⋮ menu → <b>Install app</b> (or Add to Home screen).<br><b>PC:</b> in Chrome or Edge, click the install icon at the right end of the address bar.</p></div>
+      <div class="card set-card"><h3>🧹 Start over</h3><p class="muted">Deletes every reminder and payment${window.Sync && Sync.isOn() ? ' — on every synced device too' : ''}.</p><button class="btn btn-danger" type="button" id="btnWipe">Erase everything</button></div>
+      <p class="muted small" style="text-align:center">Remember-All · version ${APP_VERSION}</p>`;
+    if (window.Sync) Sync.renderCard($('#syncCard')); else $('#syncCard').remove();
+    if (window.GCal) GCal.renderCard($('#gcalCard')); else $('#gcalCard').remove();
+    $('#setLang').onchange = (e) => { try { localStorage.setItem('ra.voiceLang', e.target.value); } catch (_) { /* ignore */ } toast('Saved', 'ok'); };
+    $('#setAutoLock').onchange = (e) => { D.prefs.autoLock = +e.target.value; persist(); toast('Saved', 'ok'); };
+    $('#btnBackup').onclick = backup;
+    $('#btnRestore').onclick = restore;
+    $('#btnChangePw').onclick = changePw;
+    $('#btnWipe').onclick = async () => {
+      if (!(await confirmBox('Erase everything?', `${D.todos.length} reminders and ${D.pays.length} payments will be deleted${window.Sync && Sync.isOn() ? ' from every synced device' : ''}. Download a backup first if you might want them back.`, 'Erase', true))) return;
+      dropIds([...D.todos, ...D.pays].map((r) => r.id)); toast('Everything erased', 'ok');
+    };
+  }
+  function backup() {
+    const data = { app: 'Remember-All', version: 1, appVersion: APP_VERSION, exported: new Date().toISOString(), todos: D.todos, pays: D.pays };
+    download(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), `Remember-All-backup-${today()}.json`);
+    try { localStorage.setItem('ra.lastBackup', String(Date.now())); } catch (_) { /* ignore */ }
+    toast('Backup downloaded', 'ok'); setTimeout(renderSettings, 50);
+  }
+  function restore() {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json';
+    i.onchange = async () => {
+      const f = i.files && i.files[0]; if (!f) return;
+      let data; try { data = JSON.parse(await f.text()); } catch (_) { toast('That file isn’t a Remember-All backup.', 'err'); return; }
+      if (!data || data.app !== 'Remember-All' || !Array.isArray(data.todos) || !Array.isArray(data.pays)) { toast('That file isn’t a Remember-All backup.', 'err'); return; }
+      const how = await modal({ title: 'Restore backup', body: `<p>The backup has <b>${data.todos.length}</b> reminders and <b>${data.pays.length}</b> payments.</p><p><b>Add to my list</b> keeps what's here and adds anything missing. <b>Replace all</b> swaps your list for the backup.</p>`,
+        buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Add to my list', value: 'merge', cls: '' }, { label: 'Replace all', value: 'replace', cls: 'btn-danger' }] });
+      if (!how) return;
+      const now = Date.now();
+      if (how === 'replace') {
+        const keep = new Set([...data.todos, ...data.pays].map((r) => r.id));
+        [...D.todos, ...D.pays].forEach((r) => { if (!keep.has(r.id)) { D.gone[r.id] = now; D.dirty[r.id] = 1; } });
+        D.todos = data.todos.map((r) => ({ ...r, updatedAt: now })); D.pays = data.pays.map((r) => ({ ...r, updatedAt: now }));
+        [...D.todos, ...D.pays].forEach((r) => { delete D.gone[r.id]; D.dirty[r.id] = 1; });
+      } else ['todos', 'pays'].forEach((k) => {
+        const have = new Map(D[k].map((r) => [r.id, r]));
+        data[k].forEach((r) => { const h = have.get(r.id); if (!h || (r.updatedAt || 0) > (h.updatedAt || 0)) { have.set(r.id, { ...r, updatedAt: Math.max(now, (r.updatedAt || 0)) }); delete D.gone[r.id]; D.dirty[r.id] = 1; } });
+        D[k] = [...have.values()];
+      });
+      persist(); refresh(); kick(); toast('Backup restored', 'ok');
+    };
+    i.click();
+  }
+  async function changePw() {
+    const synced = window.Sync && Sync.isOn();
+    const body = `<label class="field"><span>Current password</span><input type="password" id="pwOld" autocomplete="current-password"></label>
+      <label class="field"><span>New password</span><input type="password" id="pwNew" autocomplete="new-password"></label>
+      <label class="field"><span>Type the new one again</span><input type="password" id="pwNew2" autocomplete="new-password"></label>
+      ${synced ? '<p class="muted small">Your other devices will ask for the new password the next time they sync.</p>' : ''}<p class="err" id="pwErr"></p>`;
+    const res = await modal({ title: 'Change password', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Change', cls: 'btn-primary',
+      validate: async (b) => {
+        const e = $('#pwErr', b), o = $('#pwOld', b).value, n = $('#pwNew', b).value;
+        if (n.length < 4) { e.textContent = 'Use at least 4 characters.'; return false; }
+        if (n !== $('#pwNew2', b).value) { e.textContent = 'The new passwords don’t match.'; return false; }
+        try { await tryMeta(o, await kvGet('meta')); } catch (_) { e.textContent = 'The current password is wrong.'; return false; }
+        const m = await makeMeta(n); await saving;
+        KEY = m.key; await persistNow(); await kvSet('meta', m.meta); await resealPhotos();
+        if (synced) await Sync.passwordChanged(m.meta);
+        return true;
+      } }] });
+    if (res) toast('Password changed', 'ok');
+  }
+
+  // a gentle heads-up once a day when something is due
+  function nudge() {
+    const c = counts(), bits = [];
+    if (c.overdue) bits.push(c.overdue + ' overdue'); if (c.today) bits.push(c.today + ' due today');
+    // "remind me N days before"
+    D.todos.filter((r) => !r.done && r.lead && r.due && r.due > today() && daysBetween(today(), r.due) <= r.lead).slice(0, 3).forEach((r) => { const n = daysBetween(today(), r.due); bits.push(`${showTitle(r)} ${n === 1 ? 'tomorrow' : 'in ' + n + ' days'}`); });
+    eventsSoon(3).filter((e) => e.hol).slice(0, 2).forEach((e) => { const n = daysBetween(today(), e.d); bits.push(`${e.icon} ${e.name} ${n === 0 ? 'is today' : n === 1 ? 'is tomorrow' : 'in ' + n + ' days'}`); });
+    if (!bits.length) return;
+    try { if (localStorage.getItem('ra.nudge') === today()) return; localStorage.setItem('ra.nudge', today()); } catch (_) { return; }
+    setTimeout(() => toast(`🔮 ${bits.join(' · ')}`, c.overdue ? 'err' : '', { label: 'Show me', fn: () => show(c.overdue || c.today ? 'todo' : 'home'), ms: 10000 }), 900);
+  }
+
+
+  /* =====================================================
+     WHAT THE SYNC MODULE NEEDS (window.RA)
+     ===================================================== */
+  window.RA = {
+    D, esc, toast, modal, closeModal, confirmBox, kvGet, kvSet, seal, open, tryMeta, persist, persistNow, refresh,
+    key: () => KEY, setCfg, endOf, addDays, today, showTitle, money,
+    // the cloud copy uses another password/salt: re-lock this device's data with that key
+    async adoptMeta(key, meta) { await saving; KEY = key; await kvSet('meta', meta); await persistNow(); await resealPhotos(); },
+    // a new device that joins from the cloud
+    async startFromCloud(key, meta) { KEY = key; loadInto({}); await kvSet('meta', meta); await persistNow(); enterApp(false); },
+    // put a record that came from the cloud into the lists (rec = null: deleted)
+    applyRemote(id, kind, rec, u) {
+      if (kind === 'cfg' || id === 'cfg') { if (rec) D.cfg = rec; return; }
+      if (kind === 'photo' || (!rec && D.photos[id])) {
+        if (rec) savePhoto(rec).catch(() => {}); else { delete D.photos[id]; kvDel('ph:' + id).catch(() => {}); D.gone[id] = Math.max(D.gone[id] || 0, u || Date.now()); }
+        return;
+      }
+      const list = kind === 'pay' ? 'pays' : 'todos';
+      for (const k of ['todos', 'pays']) { const i = D[k].findIndex((x) => x.id === id); if (i >= 0 && (!rec || k !== list)) D[k].splice(i, 1); }
+      if (!rec) { D.gone[id] = Math.max(D.gone[id] || 0, u || Date.now()); return; }
+      delete D.gone[id];
+      const L = D[list], i = L.findIndex((x) => x.id === id); if (i >= 0) L[i] = rec; else L.push(rec);
+    },
+    findLocal(id) { if (id === 'cfg') return D.cfg ? { rec: D.cfg, kind: 'cfg' } : null; if (D.photos[id]) return { rec: D.photos[id], kind: 'photo' }; for (const [k, kind] of [['todos', 'todo'], ['pays', 'pay']]) { const r = D[k].find((x) => x.id === id); if (r) return { rec: r, kind }; } return null; },
+    APP_VERSION
+  };
+
+  /* =====================================================
+     WIRING
+     ===================================================== */
+  document.addEventListener('DOMContentLoaded', () => {
+    $$('.tab').forEach((t) => (t.onclick = () => show(t.dataset.view)));
+    $('#btnLock').onclick = () => showLock();
+    $('#syncPill').onclick = () => show('settings');
+    $('#btnTheme').onclick = () => {
+      const dark = (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) !== 'dark';
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      try { localStorage.setItem('ra.theme', dark ? 'dark' : 'light'); } catch (_) { /* ignore */ }
+    };
+    $('#modalClose').onclick = () => closeModal(null);
+    $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(null); });
+    document.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-shake]')) { e.preventDefault(); e.target.click(); return; }
+      if (KEY && $('#modal').classList.contains('hidden') && ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)))) { e.preventDefault(); searchDialog(); return; }
+      if ($('#modal').classList.contains('hidden')) return;
+      if (e.key === 'Escape') closeModal(null);
+      if (e.key === 'Enter' && e.target.tagName === 'INPUT') { const p = $('#modalFoot .btn-primary'); if (p) { e.preventDefault(); p.click(); } }
+    });
+    document.addEventListener('click', (e) => {
+      const t = e.target; let b;
+      if (t.closest('#lock')) return;
+      if ((b = t.closest('[data-done]'))) { toggleDone(b.dataset.done); return; }
+      if ((b = t.closest('[data-del]'))) { const r = D.todos.find((x) => x.id === b.dataset.del); if (r) remove('todos', r, 'Reminder'); return; }
+      if ((b = t.closest('[data-pdel]'))) { const r = D.pays.find((x) => x.id === b.dataset.pdel); if (r) remove('pays', r, 'Payment'); return; }
+      if ((b = t.closest('[data-edit]'))) { const r = D.todos.find((x) => x.id === b.dataset.edit); if (r) todoDialog(r); return; }
+      if ((b = t.closest('[data-pedit]'))) { const r = D.pays.find((x) => x.id === b.dataset.pedit); if (r) payDialog(r); return; }
+      if ((b = t.closest('[data-new-pay]'))) { payDialog(null, b.dataset.newPay === 'in' ? 'in' : 'out', ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : undefined); return; }
+      if (t.closest('[data-new-todo]')) { todoDialog(null); return; }
+      if ((b = t.closest('[data-star]'))) { const r = D.todos.find((x) => x.id === b.dataset.star); if (r) upsert('todos', { ...clone(r), star: !r.star }); return; }
+      if ((b = t.closest('[data-snooze]'))) { snoozeDialog(b.dataset.snooze); return; }
+      if ((b = t.closest('[data-photos]'))) { const r = D.pays.find((x) => x.id === b.dataset.photos); if (r) viewPhotos(r.photos || []); return; }
+      if (t.closest('[data-new-bill]')) { todoDialog(null, { bill: { amount: '', method: 'check', party: '' }, repeat: 'monthly', due: today(), lead: 3 }); return; }
+      if ((b = t.closest('[data-new-bday]'))) { todoDialog(null, { special: b.dataset.newBday, scope: 'personal', lead: 3 }); return; }
+      if ((b = t.closest('[data-hol-remind]'))) { const [k, d] = b.dataset.holRemind.split('|'), h = window.Joy && (holConfigure(), Joy.list.find((x) => x.k === k)); todoDialog(null, { title: h ? `${h.icon} ${h.name}` : 'Holiday', due: d, scope: 'personal', lead: 7, cat: 'Gifts' }); return; }
+      if (t.closest('[data-report]')) { reportDialog(); return; }
+      if ((b = t.closest('[data-hol-edit]'))) { holidayDialog(b.dataset.holEdit || null); return; }
+      if ((b = t.closest('[data-hol-del]'))) { const k = b.dataset.holDel, c = D.cfg || {}, h = (c.holCustom || []).find((x) => x.k === k); if (!h) return;
+        confirmBox('Delete this holiday?', `“${esc(h.name)}” is removed from your calendars.`, 'Delete', true).then((ok) => { if (!ok) return; setCfg({ holCustom: (c.holCustom || []).filter((x) => x.k !== k) }); holSig = ''; startFx(); refresh(); toast('Holiday deleted', 'ok'); }); return; }
+      if ((b = t.closest('[data-cat-pick]'))) { ui.pCat = b.dataset.catPick; saveUi(); refresh(); return; }
+      if (t.closest('#btnSearch')) { searchDialog(); return; }
+      if ((b = t.closest('[data-zoom]'))) { try { localStorage.setItem('ra.zoom', b.dataset.zoom); } catch (_) { /* ignore */ } applyZoom(); const h = $('#view-home'); if (h) delete h.dataset.sig; refresh(); return; }
+      if ((b = t.closest('[data-cat-del]'))) { const L = [...cats()]; const name = L[+b.dataset.catDel]; confirmBox('Remove category?', `“${esc(name)}” is removed from the list. Reminders and payments that use it keep their label.`, 'Remove').then((ok) => { if (ok) { L.splice(+b.dataset.catDel, 1); setCfg({ cats: L }); renderSettings(); } }); return; }
+      if (t.closest('[data-cat-add]')) { const i = $('#catNew'), v = i.value.trim(); if (v && !cats().includes(v)) { setCfg({ cats: [...cats(), v] }); renderSettings(); } return; }
+      if (t.closest('[data-cat-reset]')) { setCfg({ cats: [...new Set([...DEF_CATS, ...cats()])] }); renderSettings(); return; }
+      if (t.closest('[data-say-todo]')) { todoDialog(null, {}, true); return; }
+      if (t.closest('[data-say-pay]')) { payDialog(null, 'out', undefined, undefined, true); return; }
+      if ((b = t.closest('[data-cal-day]'))) { ui.calSel = b.dataset.calDay; saveUi(); renderCal(); const p = $('#calDay'); if (p && innerWidth < 760) p.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+      if ((b = t.closest('[data-cal-nav]'))) { calNav(b.dataset.calNav); return; }
+      if ((b = t.closest('[data-cal-add]'))) { if (b.dataset.calAdd === 'pay') payDialog(null, 'out', undefined, ui.calSel); else todoDialog(null, { due: ui.calSel }); return; }
+      if ((b = t.closest('[data-go]'))) { show(b.dataset.go); return; }
+      if (t.closest('[data-csv]')) { csv(); return; }
+      if (t.closest('[data-lock]')) { showLock(); return; }
+      if ((b = t.closest('[data-shake]'))) {
+        b.classList.remove('shake', 'flare'); void b.offsetWidth; b.classList.add('shake', 'flare');
+        const o = Orb.mount(b, ballSize(), 'hot'); setTimeout(() => { o.mood = mood(); }, 1600);
+        setTimeout(rememberDialog, 650); return;
+      }
+      if ((b = t.closest('[data-wide]'))) { const L = layout(), w = new Set(L.homeWide || ['hero']); if (w.has(b.dataset.wide)) w.delete(b.dataset.wide); else w.add(b.dataset.wide); setLayout({ homeWide: [...w] }); return; }
+      if (t.closest('[data-sizes-reset]')) { saveSizes({}); refresh(); toast('All sizes reset', 'ok'); return; }
+      if (t.closest('[data-clear-done]')) {
+        const sc = ui.tMode === 'business' || ui.tMode === 'personal' ? ui.tMode : null;
+        const done = D.todos.filter((r) => r.done).filter(inScope(sc));
+        confirmBox('Clear done reminders?', `${done.length} finished reminder${done.length === 1 ? '' : 's'} will be removed.`, 'Clear', true).then((ok) => {
+          if (!ok) return; dropIds(done.map((r) => r.id)); toast('Cleared', 'ok');
+        });
+        return;
+      }
+      if ((b = t.closest('.seg.cust[data-ui] button'))) { const k = b.closest('.seg').dataset.ui; setLayout({ [k]: k === 'week' ? +b.dataset.v : b.dataset.v }); return; }
+      if ((b = t.closest('main .seg[data-ui] button'))) { ui[b.closest('.seg').dataset.ui] = b.dataset.v; saveUi(); refresh(); }
+      if ((b = t.closest('[data-ord]'))) { moveIn(b.dataset.ord, b.dataset.key, +b.dataset.dir); return; }
+      if ((b = t.closest('[data-accent]'))) { setLayout({ accent: b.dataset.accent }); return; }
+      if (t.closest('[data-cust-reset]')) { confirmBox('Reset the look?', 'Tabs, Home sections, color and sizes go back to how they started. Your reminders and payments are not touched.', 'Reset').then((ok) => { if (ok) setLayout(clone(DEF_LAYOUT)); }); return; }
+      if ((b = t.closest('[data-mini-day]'))) { ui.miniSel = b.dataset.miniDay; if (b.classList.contains('other')) ui.miniMonth = ui.miniSel.slice(0, 7); saveUi(); renderHome(); return; }
+      if ((b = t.closest('[data-mini-nav]'))) { const m = ui.miniMonth || today().slice(0, 7); if (b.dataset.miniNav === 'today') { ui.miniMonth = today().slice(0, 7); ui.miniSel = today(); } else { const d = new Date(m + '-15T12:00:00'); d.setMonth(d.getMonth() + (b.dataset.miniNav === 'prev' ? -1 : 1)); ui.miniMonth = toISO(d).slice(0, 7); } saveUi(); renderHome(); return; }
+      if (t.closest('[data-mini-add]')) { todoDialog(null, { due: ui.miniSel || today() }); return; }
+      if (t.closest('[data-mini-open]')) { ui.calSel = ui.miniSel || today(); ui.calMonth = ui.calSel.slice(0, 7); saveUi(); show('cal'); return; }
+    });
+    document.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.matches('[data-show-done]')) { ui.showDone = t.checked; saveUi(); refresh(); }
+      if (t.matches('[data-sel]')) { ui[t.dataset.sel] = t.value; saveUi(); refresh(); }
+      if (t.matches('[data-cal-pays]')) { ui.calPays = t.checked; saveUi(); refresh(); }
+      if (t.matches('[data-step]')) { const [id, i] = t.dataset.step.split('|'), r = D.todos.find((x) => x.id === id); if (r) { const c = clone(r); c.steps[+i].done = t.checked; upsert('todos', c); if (c.steps.every((x) => x.done)) toast('All steps done — tick the reminder when you’re finished ✓', 'ok'); } }
+      if (t.matches('[data-cfg]')) { setCfg({ [t.dataset.cfg]: t.checked }); startFx(); refresh(); }
+      if (t.matches('[data-hol]')) { const set = new Set(holHidden()); if (t.checked) set.delete(t.dataset.hol); else set.add(t.dataset.hol); setCfg({ holHidden: [...set] }); startFx(); const row = t.closest('.hol-row'); if (row) row.classList.toggle('off', !t.checked); }
+      if (t.matches('[data-cat-ren]')) { const L = [...cats()], v = t.value.trim(), old = L[+t.dataset.catRen]; if (v && v !== old && !L.includes(v)) { L[+t.dataset.catRen] = v; setCfg({ cats: L }); [...D.todos, ...D.pays].filter((r) => r.cat === old).forEach((r) => upsert(D.todos.includes(r) ? 'todos' : 'pays', { ...clone(r), cat: v })); toast('Renamed', 'ok'); } }
+      if (t.matches('[data-show]')) {
+        const L = layout(), name = t.dataset.show === 'tabs' ? 'hidden' : 'homeHidden', set = new Set(L[name]);
+        if (t.checked) set.delete(t.dataset.key); else set.add(t.dataset.key);
+        setLayout({ [name]: [...set] });
+      }
+    });
+    let dragKey = null, dragList = null;
+    document.addEventListener('dragstart', (e) => { const r = e.target.closest && e.target.closest('[data-drag]'); if (!r) return; dragKey = r.dataset.key; dragList = r.dataset.drag; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', dragKey); } catch (_) { /* ignore */ } });
+    document.addEventListener('dragend', () => { $$('.dragging, .drop-before').forEach((x) => x.classList.remove('dragging', 'drop-before')); dragKey = null; });
+    document.addEventListener('dragover', (e) => { const r = e.target.closest && e.target.closest('[data-drag]'); if (!dragKey || !r || r.dataset.drag !== dragList) return; e.preventDefault(); $$('.drop-before').forEach((x) => x.classList.remove('drop-before')); r.classList.add('drop-before'); });
+    document.addEventListener('drop', (e) => {
+      const r = e.target.closest && e.target.closest('[data-drag]'); if (!dragKey || !r || r.dataset.drag !== dragList) return; e.preventDefault();
+      if (r.dataset.key !== dragKey) moveIn(dragList, dragKey, 0, r.dataset.key);
+    });
+    addEventListener('resize', debounce(() => { const h = $('#view-home'); if (KEY && h) { delete h.dataset.sig; if (currentView() === 'home') renderHome(); } }, 300));
+    document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } }, true);
+    document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } });
+    // the date changes at midnight — redraw if the app stays open
+    let day = today(); setInterval(() => { if (today() !== day) { day = today(); refresh(); } }, 60000);
+    showLock();
+  });
+})();
