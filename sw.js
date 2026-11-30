@@ -1,5 +1,5 @@
 /* Offline cache for Remember-All. Bump CACHE whenever any file changes. */
-const CACHE = 'remember-all-v11';
+const CACHE = 'remember-all-v12';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './css/styles.css', './js/orb.js', './js/sync.js', './js/voice.js', './js/joy.js', './js/gcal.js', './js/app.js', './firebase-config.js',
   './lib/firebase/firebase-app-compat.js', './lib/firebase/firebase-auth-compat.js', './lib/firebase/firebase-firestore-compat.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
