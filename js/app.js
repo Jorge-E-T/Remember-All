@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.11.30k';
+  const APP_VERSION = '2026.11.30l';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 

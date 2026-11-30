@@ -17,7 +17,8 @@
   const mockUrl = (() => { try { return localStorage.getItem('ra.mockCloud') || ''; } catch (_) { return ''; } })();
   const configured = () => !!mockUrl || !!(cfg && cfg.apiKey && cfg.projectId && cfg.appId && !/PASTE_/.test(JSON.stringify(cfg)));
 
-  function friendly(e) {
+  function friendly(e) { const m = friendly0(e), c = e && e.code ? String(e.code) : ''; return c && !m.includes(c) ? `${m} (Firebase: ${c})` : m; }
+  function friendly0(e) {
     const code = String((e && e.code) || ''), msg = (e && e.message) || String(e);
     if (/permission-denied|insufficient permissions/i.test(code + msg)) return 'The cloud refused. Add the Remember-All rule to your Firestore rules (step 2 of the setup).';
     if (/invalid-credential|wrong-password|user-not-found|invalid-email|invalid-login/i.test(code)) return `Wrong cloud e-mail or password for the cloud project “${(cfg && cfg.projectId) || '?'}”. In Firebase → Security → Authentication → Users, check that this e-mail is listed (you can reset its password there).`;
@@ -216,8 +217,9 @@
   // a brand-new device: sign in to the cloud and open the list that's already there
   async function joinFlow() {
     const body = `<p>Sign in with the same cloud account you used on your other device, then type your Remember-All password from that device.</p>
-      <label class="field"><span>Cloud e-mail</span><input type="email" id="jEmail" autocomplete="username"></label>
-      <label class="field"><span>Cloud password</span><input type="password" id="jCloud" autocomplete="current-password"></label>
+      <p class="muted small">⚠️ Type these yourself — don’t pick a saved password the phone offers.</p>
+      <label class="field"><span>Cloud e-mail</span><input type="email" id="jEmail" name="ra-cloud-email" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label class="field"><span>Cloud password</span><span class="pw-wrap"><input type="password" id="jCloud" name="ra-cloud-pw" autocomplete="new-password"><button type="button" class="pw-eye" data-eye="jCloud" aria-label="Show password" title="Show password">👁</button></span></label>
       <label class="field"><span>Remember-All password</span><input type="password" id="jApp" autocomplete="off"></label><p class="err" id="jErr"></p>`;
     let res = null;
     const ok = await RA().modal({ title: '☁️ Join from another device', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Join', cls: 'btn-primary', validate: async (b) => {
@@ -257,8 +259,9 @@
         <p class="muted">Keep the same list on your PC and phone. Sign in with the cloud e-mail and password you made in your Remember-All Firebase project (setup part 3). Everything is encrypted with your Remember-All password before it leaves this device.</p>
         <p class="muted small">Cloud project: <b>${esc((cfg && cfg.projectId) || '—')}</b></p>
         ${state === 'signedout' ? '<p class="err">You were signed out. Sign in again to keep syncing.</p>' : ''}
-        <div class="form-grid"><label class="field"><span>Cloud e-mail</span><input type="email" id="sEmail" autocomplete="username"></label>
-        <label class="field"><span>Cloud password</span><input type="password" id="sPw" autocomplete="current-password"></label></div>
+        <p class="muted small">⚠️ Type these yourself — don’t pick a saved password the phone offers (it may be your Thriftaholics one, because both apps live on the same website).</p>
+        <div class="form-grid"><label class="field"><span>Cloud e-mail</span><input type="email" id="sEmail" name="ra-cloud-email" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <label class="field"><span>Cloud password</span><span class="pw-wrap"><input type="password" id="sPw" name="ra-cloud-pw" autocomplete="new-password"><button type="button" class="pw-eye" data-eye="sPw" aria-label="Show password" title="Show password">👁</button></span></label></div>
         <p class="err" id="sErr"></p>
         <div class="set-row"><button class="btn btn-primary" type="button" id="sOn">Turn on sync</button><button class="linklike small" type="button" id="sReset">Forgot cloud password?</button></div>`;
       el.querySelector('#sOn').onclick = async (e) => {
@@ -292,5 +295,6 @@
     isOn: () => !!user && !['off', 'signedout', 'unavailable'].includes(state),
     get state() { return state; }
   };
+  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-eye]'); if (!b) return; const i = document.getElementById(b.dataset.eye); if (!i) return; i.type = i.type === 'password' ? 'text' : 'password'; b.textContent = i.type === 'password' ? '👁' : '🙈'; });
   addEventListener('online', () => { if (state === 'ok') push(); else if (state === 'error' && RA() && RA().key()) start(); });
 })(window);
