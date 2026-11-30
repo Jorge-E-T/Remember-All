@@ -420,3 +420,7 @@ details.more[open] summary { margin-bottom: 8px; }
 @media (max-width: 640px) { .grid-2 { grid-template-columns: minmax(0, 1fr); } }
 .card { min-width: 0; }
 .mini .t small { white-space: nowrap; }
+
+.pw-wrap { position: relative; display: block; }
+.pw-wrap input { padding-right: 44px; }
+.pw-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; width: 36px; height: 36px; cursor: pointer; font-size: 16px; }
