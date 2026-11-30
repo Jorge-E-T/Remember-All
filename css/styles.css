@@ -424,3 +424,18 @@ details.more[open] summary { margin-bottom: 8px; }
 .pw-wrap { position: relative; display: block; }
 .pw-wrap input { padding-right: 44px; }
 .pw-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; width: 36px; height: 36px; cursor: pointer; font-size: 16px; }
+
+/* ---- photo previews in lists ---- */
+.ph-mini { flex: none; position: relative; width: 58px; height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--well); cursor: zoom-in; }
+.ph-mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ph-mini i { position: absolute; right: 2px; bottom: 2px; font-style: normal; font-size: 10px; font-weight: 700; background: rgba(0,0,0,.6); color: #fff; border-radius: 6px; padding: 0 4px; }
+.ph-mini:hover { outline: 2px solid var(--accent); }
+.ph-mini.sm { width: 40px; height: 28px; border-radius: 5px; }
+@media (max-width: 640px) { .ph-mini { width: 46px; height: 34px; } }
+.more-btn { display: block; margin: 8px 0 2px; font-weight: 600; }
+.show-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px; }
+.show-tog { flex-direction: row !important; align-items: center; gap: 8px; grid-column: 1 / -1; }
+.show-tog input { width: auto; }
+@media (max-width: 640px) { .show-grid { grid-template-columns: minmax(0, 1fr); } }
+#view-pay .ph-mini, #calDay .ph-mini { width: 110px; height: 64px; border-radius: 8px; }
+@media (max-width: 640px) { #view-pay .ph-mini, #calDay .ph-mini { width: 74px; height: 46px; } }
