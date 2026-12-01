@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.11.30p';
+  const APP_VERSION = '2026.12.01';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -87,11 +87,11 @@
 
   let KEY = null;
   // gone = ids deleted (with when), dirty = ids changed here that the cloud hasn't got yet
-  const D = { todos: [], pays: [], gone: {}, dirty: {}, cfg: null, photos: {}, prefs: { autoLock: 15 } };
+  const D = { todos: [], pays: [], gone: {}, dirty: {}, cfg: null, gcache: null, photos: {}, prefs: { autoLock: 15 } };
   let saving = Promise.resolve();
   const persistNow = () => { if (!KEY) return saving; const { photos, ...rest } = D, snap = clone(rest), k = KEY; saving = saving.then(async () => kvSet('data', await seal(k, snap))).catch((e) => toast('Could not save: ' + e.message, 'err')); return saving; };
   const persist = debounce(persistNow, 200);
-  function loadInto(d) { D.todos = d.todos || []; D.pays = d.pays || []; D.gone = d.gone || {}; D.dirty = d.dirty || {}; D.cfg = d.cfg || null; D.photos = {}; D.prefs = { autoLock: 15, ...(d.prefs || {}) }; }
+  function loadInto(d) { D.todos = d.todos || []; D.pays = d.pays || []; D.gone = d.gone || {}; D.dirty = d.dirty || {}; D.cfg = d.cfg || null; D.gcache = d.gcache || null; D.photos = {}; D.prefs = { autoLock: 15, ...(d.prefs || {}) }; }
 
   /* =====================================================
      LOCK SCREEN
@@ -583,23 +583,50 @@
   function paintPill() { const c = counts(), n = c.overdue + c.today, p = $('#pillTodo'); p.textContent = n; p.classList.toggle('hot', c.overdue > 0); p.classList.toggle('hidden', !n); }
 
 
+  /* ---------- EVENTS FROM YOUR GOOGLE CALENDARS ---------- */
+  const gOn = () => !!(D.gcache && D.gcache.events && (D.cfg || {}).gcalOn);
+  function gDays(from, to) { // every day each Google event covers between from..to
+    if (!gOn()) return [];
+    const show = new Set((D.cfg || {}).gShow || []), cals = D.gcache.cals || {}, out = [];
+    D.gcache.events.forEach((e) => {
+      if (!show.has(e.cal) || e.end < from || e.start > to) return;
+      const c = cals[e.cal] || { color: '#4285f4', name: '' };
+      for (let d = e.start < from ? from : e.start; d <= e.end && d <= to; d = addDays(d, 1)) out.push({ d, e, color: c.color, cal: c.name, first: d === e.start, last: d === e.end });
+    });
+    return out.sort((a, b) => a.d.localeCompare(b.d) || String(a.e.time || '00').localeCompare(String(b.e.time || '00')));
+  }
+  const gKey = (e) => e.cal + '|' + e.id;
+  const gMade = (e) => D.todos.some((t) => t.gFrom === gKey(e));
+  const gWhen = (e) => (e.time ? fmtTime(e.time) + (e.endTime && e.end === e.start ? '–' + fmtTime(e.endTime) : '') : 'All day') + (e.end > e.start ? ` · until ${fmtDate(e.end)}` : '');
+  function gRow(x, withDate) {
+    const e = x.e, made = gMade(e);
+    return `<div class="mini gev"><i class="gdot" style="background:${esc(x.color)}" title="${esc(x.cal)}"></i><span class="t" title="${esc(x.cal)}">${esc(e.title)}<small class="muted"> · ${withDate ? esc(dayWord(x.d)) + ' · ' : ''}${esc(gWhen(e))}${e.loc ? ' · 📍 ' + esc(e.loc) : ''}</small></span>
+      ${made ? '<em class="small">✓ reminder made</em>' : `<button type="button" class="btn btn-sm" data-g-make="${esc(gKey(e))}" title="Make it a reminder">＋ Reminder</button>`}${e.link ? `<a class="ic" href="${esc(e.link)}" target="_blank" rel="noopener" title="Open in Google Calendar" aria-label="Open in Google Calendar">↗</a>` : ''}</div>`;
+  }
+  function gMake(key) {
+    const e = D.gcache && D.gcache.events.find((x) => gKey(x) === key); if (!e) return;
+    todoDialog(null, { title: e.title, due: e.start, end: e.end > e.start ? e.end : '', time: e.end > e.start ? '' : e.time, notes: [e.desc, e.loc ? '📍 ' + e.loc : ''].filter(Boolean).join('\n'), scope: 'personal', gFrom: key });
+  }
+
   /* ---------- TAP THE BALL: what have you forgotten? ---------- */
   function rememberLists() {
     const open = D.todos.filter((r) => !r.done), td = today();
     const forgot = sortTodos(open.filter((r) => bucket(r) === 'overdue'));
     const now = sortTodos(open.filter((r) => bucket(r) === 'today'));
     const soon = sortTodos(open.filter((r) => { if (!r.due || r.due <= td) return false; const n = daysBetween(td, r.due); return n <= Math.max(2, +r.lead || 0) || (r.bill && n <= 7); }));
-    const ev = eventsSoon(7);
-    return { forgot, now, soon, ev };
+    const ev = eventsSoon(7), gtoday = gDays(td, td);
+    return { forgot, now, soon, ev, gtoday };
   }
   function paintRemember() {
     const box = $('#rmbList'); if (!box) return;
-    const { forgot, now, soon, ev } = rememberLists(), any = forgot.length || now.length;
+    const { forgot, now, soon, ev, gtoday } = rememberLists(), any = forgot.length || now.length;
     const orbHost = $('#rmbOrb'); if (orbHost) Orb.mount(orbHost, 140, forgot.length ? 'hot' : now.length ? 'busy' : 'calm');
     $('#rmbSay').innerHTML = forgot.length ? `🔴 <b>The smoke has turned red.</b> You’ve forgotten ${forgot.length} thing${forgot.length === 1 ? '' : 's'}:`
       : now.length ? `🔮 Nothing forgotten — but ${now.length} thing${now.length === 1 ? ' is' : 's are'} for today:` : '✨ <b>The smoke is clear.</b> You haven’t forgotten anything.';
     const sec = (title, L) => L.length ? `<div class="group"><h4>${title} <i class="pill">${L.length}</i></h4>${L.map((r) => todoRow(r, true)).join('')}</div>` : '';
-    box.innerHTML = sec('🔴 Forgotten', forgot) + sec('🔮 Today', now) + sec('⏳ Coming soon', soon)
+    box.innerHTML = sec('🔴 Forgotten', forgot) + sec('🔮 Today', now)
+      + (gtoday.length ? `<div class="group"><h4>📅 Today in Google Calendar <i class="pill">${gtoday.length}</i></h4>${gtoday.map((x) => gRow(x)).join('')}</div>` : '')
+      + sec('⏳ Coming soon', soon)
       + (ev.length ? `<div class="group"><h4>🎉 This week</h4>${ev.map((e) => { const n = daysBetween(today(), e.d); return `<div class="mini ev"><span class="ev-i">${e.icon}</span><span class="t">${esc(e.name)}</span><em>${n === 0 ? '<b>Today!</b>' : n === 1 ? 'Tomorrow' : `in ${n} days`}</em></div>`; }).join('')}</div>` : '')
       + (!any && !soon.length && !ev.length ? (() => { const nx = sortTodos(D.todos.filter((r) => !r.done && r.due))[0]; return nx ? `<p class="muted">Next up: <b>${esc(showTitle(nx))}</b> — ${esc(fmtDue(nx))}</p>` : '<p class="muted">Add a reminder and the ball will keep it for you.</p>'; })() : '');
   }
@@ -680,7 +707,9 @@
         const open = sortTodos(D.todos.filter((r) => !r.done).filter(inScope(sc)).filter(keep));
         return (sc ? scopeHead(sc, ` <i class="pill">${open.length}</i>`) : '') + (open.length ? limited('due-' + (sc || 'all'), open, C.due, miniRow) : '<p class="muted small">Nothing to remember — the smoke is calm. ✨</p>');
       };
-      $('#home-due').innerHTML = `<div class="card-head"><h3>✅ Coming up</h3>${L.hidden.includes('todo') ? '' : '<button type="button" class="linklike small" data-go="todo">See all</button>'}</div>${tScopes.map(dueList).join('')}`;
+      const gd = +showCfg().gDays, gl = gd ? gDays(today(), addDays(today(), gd - 1)).filter((x) => x.first || x.d === today()) : [];
+      $('#home-due').innerHTML = `<div class="card-head"><h3>✅ Coming up</h3>${L.hidden.includes('todo') ? '' : '<button type="button" class="linklike small" data-go="todo">See all</button>'}</div>${tScopes.map(dueList).join('')}
+        ${gl.length ? `<div class="split-head g-head">📅 Google Calendar <span class="muted small">${gd === 1 ? 'today' : 'next ' + gd + ' days'}</span></div>${limited('gdue', gl, showCfg().due, (x) => gRow(x, true))}` : ''}`;
     }
     if ($('#home-pays')) {
       const pScopes = scopesFor(ui.pMode), pmany = pScopes.length > 1;
@@ -706,7 +735,7 @@
     }
   }
   // how many items each list shows (0 = all) — Settings → 📋 What lists show
-  const SHOWDEF = { due: 0, dueWhat: 'all', mini: 0, pays: 6, events: 0, evDays: 60, bills: 0, thumbs: true };
+  const SHOWDEF = { due: 0, dueWhat: 'all', mini: 0, pays: 6, events: 0, evDays: 60, bills: 0, thumbs: true, gDays: 7 };
   const showCfg = () => ({ ...SHOWDEF, ...((layout().show) || {}) });
   /** cut a list to n items with a "+N more" button that shows the rest (and "Show fewer" to fold it back) */
   function limited(key, arr, n, render) {
@@ -729,11 +758,12 @@
     const rows = Math.ceil((daysBetween(start, month + '-01') + dim) / 7), end = addDays(start, rows * 7 - 1);
     const by = {}; D.todos.filter((r) => !r.done).forEach((r) => occurrences(r, start, end).forEach((o) => (by[o.d] ||= []).push(r)));
     const hol = {}; holsBetween(start, end).forEach((h) => { (hol[h.d] ||= []).push(h); });
+    const gb = {}; gDays(start, end).forEach((x) => (gb[x.d] ||= []).push(x));
     let cells = '';
     for (let i = 0; i < rows * 7; i++) {
       const d = addDays(start, i), it = by[d] || [];
       const late = it.some((r) => bucket(r) === 'overdue');
-      cells += `<button type="button" class="mday${d.slice(0, 7) !== month ? ' other' : ''}${d === td ? ' today' : ''}${d === sel ? ' sel' : ''}${late && d < td ? ' late' : ''}" data-mini-day="${d}" aria-label="${esc(fmtDate(d, true))}${it.length ? ', ' + it.length + ' reminders' : ''}"><span>${+d.slice(8)}</span><i>${hol[d] ? '<b class="h"></b>' : ''}${it.slice(0, hol[d] ? 2 : 3).map((r) => `<b class="${r.special ? 'h' : r.scope === 'personal' ? 'p' : 'b'}"></b>`).join('')}</i></button>`;
+      cells += `<button type="button" class="mday${d.slice(0, 7) !== month ? ' other' : ''}${d === td ? ' today' : ''}${d === sel ? ' sel' : ''}${late && d < td ? ' late' : ''}" data-mini-day="${d}" aria-label="${esc(fmtDate(d, true))}${it.length ? ', ' + it.length + ' reminders' : ''}"><span>${+d.slice(8)}</span><i>${hol[d] ? '<b class="h"></b>' : ''}${(gb[d] || []).slice(0, 1).map((x) => `<b style="background:${esc(x.color)}"></b>`).join('')}${it.slice(0, (hol[d] ? 1 : 0) + ((gb[d] || []).length ? 1 : 0) ? 1 : 3).map((r) => `<b class="${r.special ? 'h' : r.scope === 'personal' ? 'p' : 'b'}"></b>`).join('')}</i></button>`;
     }
     const items = by[sel] || [];
     return `<div class="card-head"><h3>📅 ${new Date(month + '-15T12:00:00').toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h3>
@@ -742,7 +772,8 @@
       <div class="mini-day"><div class="card-head"><b>${esc(dayWord(sel))}${dayWord(sel) === fmtDate(sel) ? '' : ' · ' + esc(fmtDate(sel))}</b>
         <span class="set-row"><button type="button" class="linklike small" data-mini-add>＋ Reminder</button>${L.hidden.includes('cal') ? '' : ' <button type="button" class="linklike small" data-mini-open>Open calendar</button>'}</span></div>
         ${(hol[sel] || []).map((h) => `<div class="mini ev"><span class="ev-i">${h.icon}</span><span class="t">${esc(holName(h))}</span><button type="button" class="ic" data-hol-remind="${h.k}|${h.d}" title="Add a reminder for this" aria-label="Add a reminder">🔔</button></div>`).join('')}
-        ${items.length ? limited('mini-' + sel, items, showCfg().mini, miniRow) : (hol[sel] ? '' : '<p class="muted small">Nothing on this day.</p>')}</div>`;
+        ${(gb[sel] || []).map((x) => gRow(x)).join('')}
+        ${items.length ? limited('mini-' + sel, items, showCfg().mini, miniRow) : (hol[sel] || gb[sel] ? '' : '<p class="muted small">Nothing on this day.</p>')}</div>`;
   }
 
   /* ---------- TO DO ---------- */
@@ -907,6 +938,7 @@
     const byDay = {};
     D.todos.filter(inScope(sc)).filter((r) => !r.done || ui.showDone).forEach((r) => occurrences(r, gridStart, gridEnd).forEach((o) => (byDay[o.d] ||= []).push({ r, o })));
     const holBy = {}; holsBetween(gridStart, gridEnd).forEach((h) => (holBy[h.d] ||= []).push(h));
+    const gBy = {}; gDays(gridStart, gridEnd).forEach((x) => (gBy[x.d] ||= []).push(x));
     const paysBy = {};
     if (ui.calPays) D.pays.filter(inScope(sc)).forEach((p) => { if (p.date >= gridStart && p.date <= gridEnd) (paysBy[p.date] ||= []).push(p); });
     const dows = dowNames(ws);
@@ -916,7 +948,7 @@
       const ps = paysBy[d] || [], out = sum(ps.filter((p) => p.dir !== 'in')), inn = sum(ps.filter((p) => p.dir === 'in'));
       const cls = ['cday', d.slice(0, 7) !== month ? 'other' : '', d === td ? 'today' : '', d === sel ? 'sel' : '', d < td && items.some((x) => !x.r.done && bucket(x.r) === 'overdue') ? 'late' : ''].join(' ');
       cells += `<button type="button" class="${cls}" data-cal-day="${d}" aria-label="${esc(fmtDate(d, true))}${items.length ? ', ' + items.length + ' reminders' : ''}"><span class="cnum">${+d.slice(8)}</span>
-        <span class="cchips">${(holBy[d] || []).map((h) => `<span class="cchip hol${h.day > 1 ? ' cont' : ''}${h.day < h.len ? ' more' : ''}" title="${esc(holName(h))}">${h.day === 1 || d === gridStart ? `${h.icon} ${esc(h.name)}` : '&nbsp;'}</span>`).join('')}${items.slice(0, (holBy[d] || []).length ? 2 : 3).map(({ r, o }) => `<span class="cchip s-${r.scope === 'personal' ? 'personal' : 'business'}${r.done ? ' done' : ''}${o.first ? '' : ' cont'}${o.last ? '' : ' more'}">${o.first || d === gridStart ? esc(showTitle(r)) : '&nbsp;'}</span>`).join('')}${items.length > 3 ? `<span class="cplus">+${items.length - 3}</span>` : ''}</span>
+        <span class="cchips">${(holBy[d] || []).map((h) => `<span class="cchip hol${h.day > 1 ? ' cont' : ''}${h.day < h.len ? ' more' : ''}" title="${esc(holName(h))}">${h.day === 1 || d === gridStart ? `${h.icon} ${esc(h.name)}` : '&nbsp;'}</span>`).join('')}${(gBy[d] || []).slice(0, 2).map((x) => `<span class="cchip gchip${x.first ? '' : ' cont'}${x.last ? '' : ' more'}" style="background:${esc(x.color)}" title="${esc(x.e.title)} (${esc(x.cal)})">${x.first || d === gridStart ? (x.e.time ? esc(fmtTime(x.e.time).replace(':00', '')) + ' ' : '') + esc(x.e.title) : '&nbsp;'}</span>`).join('')}${items.slice(0, Math.max(1, 3 - (holBy[d] || []).length - Math.min(2, (gBy[d] || []).length))).map(({ r, o }) => `<span class="cchip s-${r.scope === 'personal' ? 'personal' : 'business'}${r.done ? ' done' : ''}${o.first ? '' : ' cont'}${o.last ? '' : ' more'}">${o.first || d === gridStart ? esc(showTitle(r)) : '&nbsp;'}</span>`).join('')}${(() => { const shown = Math.min(2, (gBy[d] || []).length) + Math.min(items.length, Math.max(1, 3 - (holBy[d] || []).length - Math.min(2, (gBy[d] || []).length))), all = items.length + (gBy[d] || []).length; return all > shown ? `<span class="cplus">+${all - shown}</span>` : ''; })()}</span>
         ${ps.length ? `<span class="cpay">${out ? `<i class="neg">−${money(out).replace('.00', '')}</i>` : ''}${inn ? `<i class="pos">+${money(inn).replace('.00', '')}</i>` : ''}</span>` : ''}</button>`;
     }
     const dayItems = (byDay[sel] || []).map((x) => x.r);
@@ -929,10 +961,11 @@
           <label class="tog"><input type="checkbox" data-cal-pays ${ui.calPays ? 'checked' : ''}> 💵 Payments</label>
           <label class="tog"><input type="checkbox" data-show-done ${ui.showDone ? 'checked' : ''}> Done</label></div></div>
       <div class="cgrid">${dows.map((w) => `<span class="cdow">${esc(w)}</span>`).join('')}${cells}</div>
-      <div class="cal-legend muted small"><span class="cchip s-business">💼 Business</span><span class="cchip s-personal">🏠 Personal</span>${holShow() ? '<span class="cchip hol">🎉 Holiday</span>' : ''}</div></div>
+      <div class="cal-legend muted small"><span class="cchip s-business">💼 Business</span><span class="cchip s-personal">🏠 Personal</span>${holShow() ? '<span class="cchip hol">🎉 Holiday</span>' : ''}${gOn() && ((D.cfg || {}).gShow || []).length ? Object.entries(D.gcache.cals || {}).filter(([k]) => D.cfg.gShow.includes(k)).map(([, c]) => `<span class="cchip gchip" style="background:${esc(c.color)}">📅 ${esc(c.name)}</span>`).join('') : ''}</div></div>
       <div class="card" id="calDay"><div class="card-head"><h3>${esc(new Date(sel + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }))}</h3>
         <span class="set-row"><button type="button" class="btn btn-sm btn-primary" data-cal-add="todo">＋ Reminder</button><button type="button" class="btn btn-sm" data-cal-add="pay">＋ Payment</button></span></div>
         ${(holBy[sel] || []).map((h) => `<div class="mini ev"><span class="ev-i">${h.icon}</span><span class="t">${esc(holName(h))}${h.note && h.day === 1 ? `<small class="muted"> · ${esc(h.note)}</small>` : ''}</span><button type="button" class="btn btn-sm" data-hol-remind="${h.k}|${h.d}">＋ Remind me</button></div>`).join('')}
+        ${(gBy[sel] || []).length ? `<div class="group"><h4>📅 Google Calendar</h4>${gBy[sel].map((x) => gRow(x)).join('')}</div>` : ''}
         ${dayItems.length ? dayItems.map((r) => todoRow(r, true)).join('') : (holBy[sel] ? '' : '<p class="muted small">No reminders on this day.</p>')}
         ${dayPays.length ? `<div class="group"><h4>💵 Payments</h4>${dayPays.map((p) => payRow(p, true)).join('')}</div>` : ''}</div>`;
   }
@@ -974,8 +1007,10 @@
       const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1]].join(' ')))
         .sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
       const H = window.Joy ? holsBetween(today(), addDays(today(), 400)).filter((h) => h.day === 1 && hit(h.name)).slice(0, 4) : [];
+      const G = gDays(addDays(today(), -31), addDays(today(), 400)).filter((x) => x.first && hit([x.e.title, x.e.loc, x.e.desc, x.cal].join(' '))).slice(0, 15);
       box.innerHTML = (T.length ? `<h4>🔮 Reminders</h4>${T.map((r) => `<button type="button" class="sitem" data-s-todo="${esc(r.id)}"><span>${r.done ? '✅' : r.special === 'birthday' ? '🎂' : '🔮'}</span><b>${esc(showTitle(r))}</b><em>${esc(fmtDue(r) || 'Anytime')}</em></button>`).join('')}` : '')
         + (P.length ? `<h4>💵 Payments</h4>${P.map((p) => `<button type="button" class="sitem" data-s-pay="${esc(p.id)}"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}${p.checkNo ? ' · #' + esc(p.checkNo) : ''}</b><em>${esc(fmtDate(p.date, true))} · ${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</em></button>`).join('')}` : '')
+        + (G.length ? `<h4>📅 Google Calendar</h4>${G.map((x) => `<button type="button" class="sitem" data-s-g="${esc(x.d)}"><span><i class="gdot" style="background:${esc(x.color)}"></i></span><b>${esc(x.e.title)}</b><em>${esc(fmtDate(x.d, true))}</em></button>`).join('')}` : '')
         + (H.length ? `<h4>🎉 Holidays</h4>${H.map((h) => `<div class="sitem"><span>${h.icon}</span><b>${esc(h.name)}</b><em>${esc(fmtDate(h.d, true))}</em></div>`).join('')}` : '')
         || '<p class="muted">Nothing found.</p>';
     };
@@ -984,6 +1019,7 @@
       const t = e.target.closest('[data-s-todo]'), p = e.target.closest('[data-s-pay]');
       if (t) { const r = D.todos.find((x) => x.id === t.dataset.sTodo); closeModal(null); setTimeout(() => todoDialog(r), 30); }
       if (p) { const r = D.pays.find((x) => x.id === p.dataset.sPay); closeModal(null); setTimeout(() => payDialog(r), 30); }
+      const g = e.target.closest('[data-s-g]'); if (g) { closeModal(null); ui.calSel = g.dataset.sG; ui.calMonth = g.dataset.sG.slice(0, 7); saveUi(); show(layout().hidden.includes('cal') ? 'home' : 'cal'); }
     });
     modal({ title: '🔍 Search everything', body, buttons: [{ label: 'Close', value: null, cls: 'btn-ghost' }] });
     run(); setTimeout(() => $('#sq', body).focus(), 60);
@@ -1181,6 +1217,7 @@
         <label class="field"><span>🎉 Home · Holidays & birthdays — how many</span>${sel('events', N([[7, '7']]))}</label>
         <label class="field"><span>🎉 Home · Holidays & birthdays — how far ahead</span>${sel('evDays', [[30, '30 days'], [60, '60 days'], [90, '3 months'], [180, '6 months'], [366, '1 year']])}</label>
         <label class="field"><span>🔁 Payments · Bills to pay</span>${sel('bills', N([[8, '8']]))}</label>
+        <label class="field"><span>📅 Home · Coming up — Google Calendar events</span>${sel('gDays', [[0, 'Don’t show'], [1, 'Today'], [3, 'Next 3 days'], [7, 'Next 7 days'], [14, 'Next 2 weeks'], [30, 'Next 30 days']])}</label>
         <label class="field tog show-tog"><input type="checkbox" data-show-cfg="thumbs" ${C.thumbs ? 'checked' : ''}> 🖼️ Show check / receipt pictures in payment lists</label>
       </div>`;
   }
@@ -1316,7 +1353,8 @@
      ===================================================== */
   window.RA = {
     D, esc, toast, modal, closeModal, confirmBox, kvGet, kvSet, seal, open, tryMeta, persist, persistNow, refresh,
-    key: () => KEY, setCfg, endOf, addDays, today, showTitle, money,
+    key: () => KEY, setCfg, endOf, addDays, today, showTitle, money, uid, upsert, dropIds,
+    setGcache(o) { D.gcache = { ...o, id: 'gcache', updatedAt: Math.max(Date.now(), ((D.gcache || {}).updatedAt || 0) + 1) }; D.dirty.gcache = 1; persist(); refresh(); if (window.Sync) Sync.kick(); },
     // the cloud copy uses another password/salt: re-lock this device's data with that key
     async adoptMeta(key, meta) { await saving; KEY = key; await kvSet('meta', meta); await persistNow(); await resealPhotos(); },
     // a new device that joins from the cloud
@@ -1324,6 +1362,7 @@
     // put a record that came from the cloud into the lists (rec = null: deleted)
     applyRemote(id, kind, rec, u) {
       if (kind === 'cfg' || id === 'cfg') { if (rec) D.cfg = rec; return; }
+      if (kind === 'gcache' || id === 'gcache') { if (rec) D.gcache = rec; return; }
       if (kind === 'photo' || (!rec && D.photos[id])) {
         if (rec) savePhoto(rec).catch(() => {}); else { delete D.photos[id]; kvDel('ph:' + id).catch(() => {}); D.gone[id] = Math.max(D.gone[id] || 0, u || Date.now()); }
         return;
@@ -1334,7 +1373,7 @@
       delete D.gone[id];
       const L = D[list], i = L.findIndex((x) => x.id === id); if (i >= 0) L[i] = rec; else L.push(rec);
     },
-    findLocal(id) { if (id === 'cfg') return D.cfg ? { rec: D.cfg, kind: 'cfg' } : null; if (D.photos[id]) return { rec: D.photos[id], kind: 'photo' }; for (const [k, kind] of [['todos', 'todo'], ['pays', 'pay']]) { const r = D[k].find((x) => x.id === id); if (r) return { rec: r, kind }; } return null; },
+    findLocal(id) { if (id === 'cfg') return D.cfg ? { rec: D.cfg, kind: 'cfg' } : null; if (id === 'gcache') return D.gcache ? { rec: D.gcache, kind: 'gcache' } : null; if (D.photos[id]) return { rec: D.photos[id], kind: 'photo' }; for (const [k, kind] of [['todos', 'todo'], ['pays', 'pay']]) { const r = D[k].find((x) => x.id === id); if (r) return { rec: r, kind }; } return null; },
     APP_VERSION
   };
 
@@ -1376,6 +1415,7 @@
       if ((b = t.closest('[data-new-bday]'))) { todoDialog(null, { special: b.dataset.newBday, scope: 'personal', lead: 3 }); return; }
       if ((b = t.closest('[data-hol-remind]'))) { const [k, d] = b.dataset.holRemind.split('|'), h = window.Joy && (holConfigure(), Joy.list.find((x) => x.k === k)); todoDialog(null, { title: h ? `${h.icon} ${h.name}` : 'Holiday', due: d, scope: 'personal', lead: 7, cat: 'Gifts' }); return; }
       if (t.closest('[data-report]')) { reportDialog(); return; }
+      if ((b = t.closest('[data-g-make]'))) { if ($('#rmbList')) closeModal(null); setTimeout(() => gMake(b.dataset.gMake), 30); return; }
       if ((b = t.closest('[data-expand]'))) { ui.expand = { ...(ui.expand || {}), [b.dataset.expand]: true }; saveUi(); refresh(); return; }
       if ((b = t.closest('[data-collapse]'))) { const x = { ...(ui.expand || {}) }; delete x[b.dataset.collapse]; ui.expand = x; saveUi(); refresh(); return; }
       if ((b = t.closest('[data-hol-edit]'))) { holidayDialog(b.dataset.holEdit || null); return; }

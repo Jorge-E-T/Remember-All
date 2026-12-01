@@ -145,7 +145,7 @@
     if (first && !m.fromCache) {
       first = false;
       // anything this device has that the cloud doesn't (or has older) goes up
-      [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : [])].forEach((r) => { if (!(r.id in remoteU) || (r.updatedAt || 0) > remoteU[r.id]) D.dirty[r.id] = 1; });
+      [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : [])].forEach((r) => { if (!(r.id in remoteU) || (r.updatedAt || 0) > remoteU[r.id]) D.dirty[r.id] = 1; });
       Object.entries(D.gone).forEach(([id, t]) => { if (!(id in remoteU) || t > remoteU[id]) D.dirty[id] = 1; });
       // forget very old delete markers that the cloud already has
       const old = Date.now() - 120 * 86400000; Object.entries(D.gone).forEach(([id, t]) => { if (t < old && !D.dirty[id]) delete D.gone[id]; });
@@ -211,7 +211,7 @@
     const D = RA().D;
     stop();
     await ad.setDoc(metaPath(), { salt: meta.salt, check: meta.check, created: meta.created, v: 1 });
-    [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : [])].forEach((r) => { D.dirty[r.id] = 1; }); Object.keys(D.gone).forEach((id) => { D.dirty[id] = 1; });
+    [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : [])].forEach((r) => { D.dirty[r.id] = 1; }); Object.keys(D.gone).forEach((id) => { D.dirty[id] = 1; });
     await RA().persistNow(); connect();
   }
   // a brand-new device: sign in to the cloud and open the list that's already there
