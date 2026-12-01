@@ -472,3 +472,14 @@ details.more[open] summary { margin-bottom: 8px; }
 .done-box .row.done b { text-decoration: line-through; text-decoration-thickness: 2px; }
 .trash-row .t, .snap-row .t { white-space: normal; }
 .trash-row em, .snap-row em { white-space: nowrap; }
+
+/* ---- invoices + credit memos ---- */
+.inv-field { grid-column: 1 / -1; }
+.inv-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.inv-row { display: flex; align-items: center; gap: 2px; }
+.inv-row input { width: 150px; }
+.inv-row:only-child .ic.x { visibility: hidden; }
+.inv-add { align-self: flex-start; margin-top: 6px; }
+.mstat { border: 1px solid #ccc; background: transparent; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; color: inherit; }
+.mstat.open { color: #b5651d; border-color: #e2b07a; }
+.mstat.applied { color: #2e7d4f; border-color: #8cc7a3; }
