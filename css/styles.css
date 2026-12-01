@@ -461,3 +461,14 @@ details.more[open] summary { margin-bottom: 8px; }
 .unlock-seg { margin-bottom: 4px; }
 .unlock-seg button[disabled] { opacity: .45; cursor: not-allowed; }
 @media (max-width: 640px) { .unlock-seg { display: flex; width: 100%; } .unlock-seg button { flex: 1; padding: 8px 4px; font-size: 12.5px; } }
+
+/* ---- undo, completed, recently deleted, snapshots ---- */
+.undo-btn { font-size: 20px; font-weight: 700; color: #ffd4cc; }
+.done-box > summary { list-style: none; cursor: pointer; }
+.done-box > summary::-webkit-details-marker { display: none; }
+.done-box > summary h4::after { content: ' ▾'; }
+.done-box:not([open]) > summary h4::after { content: ' ▸'; }
+.done-box .row.done { opacity: .78; }
+.done-box .row.done b { text-decoration: line-through; text-decoration-thickness: 2px; }
+.trash-row .t, .snap-row .t { white-space: normal; }
+.trash-row em, .snap-row em { white-space: nowrap; }
