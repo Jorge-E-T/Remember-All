@@ -444,3 +444,14 @@ details.more[open] summary { margin-bottom: 8px; }
 .ball, .top-orb, canvas.rmb-orb { -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; outline: none; }
 .ball { border-radius: 50%; }
 .ball:focus:not(:focus-visible) { outline: none; }
+
+/* ---- Google Calendar events ---- */
+.gdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; vertical-align: middle; }
+.mini.gev { align-items: center; }
+.mini.gev .t small { white-space: nowrap; }
+.mini.gev em.small { font-size: 12px; color: var(--green); }
+.cchip.gchip { color: #fff; text-shadow: 0 1px 1px rgba(0,0,0,.25); }
+.g-head { background: rgba(66,133,244,.1); color: #2a5db0; }
+:root[data-theme="dark"] .g-head { color: #9cc0ff; }
+.gcal-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
+.gcal-list .tog { gap: 8px; }
