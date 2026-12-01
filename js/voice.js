@@ -143,6 +143,9 @@
   function parsePay(text, base) {
     let s = ' ' + String(text || '') + ' ', dir = 'out', method = '', checkNo = '', amount = '';
     if (/\b(received|receive|got|collected|deposit(?:ed)?|paid me|gave me|sold)\b/i.test(s) || (/\bfrom\b/i.test(s) && !/\bto\b/i.test(s))) dir = 'in';
+    let cardLast4 = '', cardBank = '';
+    s = s.replace(/\b(?:on|with|using) (?:my |the )?([a-z][a-z&]*(?: [a-z&]+)?) (?:credit )?card\b/i, (a, b) => { if (/^(a|my|the|credit|debit)$/i.test(b)) return a; cardBank = b.replace(/\b\w/g, (c) => c.toUpperCase()); method = 'card'; return ' '; });
+    s = s.replace(/\b(?:(?:credit )?card\s+)?(?:ending|ends)(?:\s+in|\s+with)?\s+(\d)\s*(\d)\s*(\d)\s*(\d)\b/i, (a, ...d) => { cardLast4 = d.slice(0, 4).join(''); method = 'card'; return ' card '; });
     s = s.replace(/\b(?:i )?wrote (?:a |out a )?(?:check|cheque)\b/i, () => { method = 'check'; return ' '; });
     s = s.replace(/\b(?:i )?(?:have )?(?:received|receive|got|collected|deposited|deposit|paid me|gave me|i paid|paid|spent|gave)\b/gi, ' ');
     s = s.replace(/\b(?:check|cheque)\s*(?:number|no\.?|num|#)\s*(\d+)/i, (a, n) => { checkNo = n; method = 'check'; return ' check '; });
@@ -154,14 +157,14 @@
     let scope, due; [s, scope] = takeScope(s);
     [s, due] = takeDates(s, base, true);
     if (!amount) s = s.replace(/\b(\d[\d,]*(?:\.\d{1,2})?)\b/, (a, n) => { amount = n.replace(/,/g, ''); return ' '; });
-    s = s.replace(/\b(?:by|with|in|using|via|as a|as|a)?\s*\b(check|cheque|cash|credit card|debit card|card|zelle|venmo|paypal|cash ?app|apple pay|google pay)\b/gi, (a, w) => { const l = w.toLowerCase(); if (!method) method = /check|cheque/.test(l) ? 'check' : l === 'cash' ? 'cash' : 'other'; return ' '; });
+    s = s.replace(/\b(?:by|with|in|using|via|as a|as|a)?\s*\b(check|cheque|cash|credit card|debit card|card|zelle|venmo|paypal|cash ?app|apple pay|google pay)\b/gi, (a, w) => { const l = w.toLowerCase(); if (!method) method = /check|cheque/.test(l) ? 'check' : l === 'cash' ? 'cash' : /^(credit card|card)$/.test(l) ? 'card' : 'other'; return ' '; });
     let memo = '';
     s = s.replace(/\bfor\s+(?=(?:to|from)\b)/gi, ' ').replace(/\bfor\s*$/i, ' ');
     s = s.replace(/\bfor\s+((?:(?!\bfor\b).)+)$/i, (a, m) => { memo = tidy(m); return ' '; });
     let party = '';
     s = s.replace(/\b(?:to|from)\s+(?:the\s+)?(.+)$/i, (a, p) => { party = tidy(p); return ' '; });
     if (!party) party = tidy(s.replace(/\b(?:a|an|the|payment|money|i|me)\b/gi, ' '));
-    return { dir, method, amount, checkNo, party: party ? cap(party) : '', memo: memo ? cap(memo) : '', date: due, scope };
+    return { dir, method, amount, checkNo, cardLast4, cardBank, party: party ? cap(party) : '', memo: memo ? cap(memo) : '', date: due, scope };
   }
 
   global.Voice = { supported: !!SR, listen, stop, attach, parseTodo, parsePay, dateOf };

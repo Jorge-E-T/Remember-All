@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.01d';
+  const APP_VERSION = '2026.12.01f';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -233,7 +233,8 @@
      DATA
      ===================================================== */
   const SCOPES = { business: ['💼', 'Business'], personal: ['🏠', 'Personal'] };
-  const METHODS = { check: ['🧾', 'Check'], cash: ['💵', 'Cash'], other: ['💳', 'Other'] };
+  const cardTxt = (p) => p.method === 'card' && (p.cardBank || p.cardLast4) ? [p.cardBank || '', p.cardLast4 ? '••' + p.cardLast4 : ''].filter(Boolean).join(' ') : '';
+  const METHODS = { cash: ['💵', 'Cash'], check: ['🧾', 'Check'], card: ['💳', 'Credit Card'], other: ['🔸', 'Other'] };
   const REPEATS = { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', monthly: 'Every month', yearly: 'Every year' };
   const kick = () => { if (window.Sync) Sync.kick(); if (window.GCal) GCal.kick(); };
   // settings shared by all your devices (Google Calendar choices) — synced like a record
@@ -596,16 +597,25 @@
         <label class="field"><span>Date</span><input type="date" name="date" value="${esc(r.date)}"></label>
         <label class="field"><span data-party-label>Paid to</span><input name="party" data-mic list="dlParty" value="${esc(r.party || '')}" placeholder="Person or company"></label>
         <label class="field" data-checkno><span>Check #</span><input name="checkNo" inputmode="numeric" value="${esc(r.checkNo || '')}" placeholder="${esc(nextCheck)}"></label>
+        <label class="field" data-cardf><span>Bank / card</span><input name="cardBank" data-mic list="dlBank" value="${esc(r.cardBank || '')}" placeholder="e.g. Chase, Amex"></label>
+        <label class="field" data-cardf><span>Last 4 digits</span><input name="cardLast4" inputmode="numeric" maxlength="4" autocomplete="off" value="${esc(r.cardLast4 || '')}" placeholder="1234"></label>
         <label class="field"><span>Category</span>${catSelect(r.cat || '')}</label>
         <label class="field"><span>Memo</span><input name="memo" data-mic value="${esc(r.memo || '')}" placeholder="What it was for"></label>
       </div><datalist id="dlParty">${parties.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
+      <datalist id="dlBank">${[...new Set(D.pays.filter((p) => p.cardBank).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((p) => p.cardBank))].map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
       <div class="ph-row"><div class="ph-thumbs"></div><button type="button" class="btn btn-sm" data-ph-add>📷 Add photo of the check / receipt</button></div>`;
     const st = { dir: r.dir, method: r.method, scope: r.scope };
     const paint = () => {
       $$('.seg[data-name]', body).forEach((sg) => $$('button', sg).forEach((b) => b.classList.toggle('on', b.dataset.v === st[sg.dataset.name])));
       body.querySelector('[data-party-label]').textContent = st.dir === 'in' ? 'Received from' : 'Paid to';
       body.querySelector('[data-checkno]').classList.toggle('hidden', st.method !== 'check');
+      $$('[data-cardf]', body).forEach((el) => el.classList.toggle('hidden', st.method !== 'card'));
     };
+    { // pick a bank you've used before -> its last 4 fill in; last 4 = digits only
+      const bk = body.querySelector('[name=cardBank]'), l4 = body.querySelector('[name=cardLast4]');
+      bk.addEventListener('change', () => { if (l4.value) return; const prev = D.pays.filter((p) => p.cardBank && p.cardBank.toLowerCase() === bk.value.trim().toLowerCase() && p.cardLast4).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]; if (prev) l4.value = prev.cardLast4; });
+      l4.addEventListener('input', () => { l4.value = l4.value.replace(/\D/g, '').slice(0, 4); });
+    }
     const paintPics = () => { body.querySelector('.ph-thumbs').innerHTML = pics.map((p, i) => `<span class="ph-t"><img src="${p.data}" alt="Photo ${i + 1}"><button type="button" class="x" data-ph-del="${i}" aria-label="Remove photo">✕</button></span>`).join(''); };
     body.addEventListener('click', async (e) => {
       const b = e.target.closest('.seg[data-name] button'); if (b) { st[b.closest('.seg').dataset.name] = b.dataset.v; paint(); return; }
@@ -628,7 +638,7 @@
       const x = Voice.parsePay(t, today());
       st.dir = x.dir; if (x.method) st.method = x.method; if (x.scope) st.scope = x.scope;
       if (x.amount) P('amount').value = x.amount; if (x.party) P('party').value = x.party; if (x.memo) P('memo').value = x.memo;
-      if (x.checkNo) P('checkNo').value = x.checkNo; if (x.date) P('date').value = x.date;
+      if (x.checkNo) P('checkNo').value = x.checkNo; if (x.cardLast4) P('cardLast4').value = x.cardLast4; if (x.cardBank) P('cardBank').value = x.cardBank; if (x.date) P('date').value = x.date;
       const c = cats().find((k) => new RegExp(`\\b${k.replace(/[^\w ]/g, '')}\\b`, 'i').test(t)); if (c) P('cat').value = c;
       paint();
     });
@@ -648,7 +658,7 @@
       catch (x) { pics = pics.filter((y) => y !== p); toast('The payment was saved, but a photo couldn’t be: ' + (x.message || x), 'err'); }
     }
     if (removed.length) { removed.forEach((x) => { delete D.photos[x]; kvDel('ph:' + x).catch(() => {}); D.gone[x] = Date.now(); D.dirty[x] = 1; }); }
-    Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, memo: f('memo'), cat: f('cat') === '__new' ? '' : f('cat'), photos: pics.map((p) => p.id) });
+    Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, cardBank: st.method === 'card' ? f('cardBank') : '', cardLast4: st.method === 'card' ? f('cardLast4').replace(/\D/g, '').slice(-4) : '', memo: f('memo'), cat: f('cat') === '__new' ? '' : f('cat'), photos: pics.map((p) => p.id) });
     keepScope(r.scope); upsert('pays', r);
     if (!rec) toast(`${st.dir === 'in' ? 'Received' : 'Paid'} ${money(r.amount)} logged`, 'ok');
     return r;
@@ -1001,7 +1011,7 @@
   function payRow(p, showScope) {
     const m = METHODS[p.method] || METHODS.other, sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length;
     return `<div class="row ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="${m[1]}">${m[0]}</span>
-      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
+      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' ' + esc(cardTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
       ${ph ? photoThumb(p) : ''}
       <b class="amt">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b>
       <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
@@ -1009,7 +1019,7 @@
   function payColumn(sc, split) {
     const L = filteredPays(sc), out = L.filter((p) => p.dir !== 'in'), inn = L.filter((p) => p.dir === 'in');
     const by = (arr, m) => sum(arr.filter((p) => p.method === m));
-    const splitTx = (arr) => `🧾 ${money(by(arr, 'check'))} · 💵 ${money(by(arr, 'cash'))}${by(arr, 'other') ? ` · 💳 ${money(by(arr, 'other'))}` : ''}`;
+    const splitTx = (arr) => `🧾 ${money(by(arr, 'check'))} · 💵 ${money(by(arr, 'cash'))}${by(arr, 'card') ? ` · 💳 ${money(by(arr, 'card'))}` : ''}${by(arr, 'other') ? ` · 🔸 ${money(by(arr, 'other'))}` : ''}`;
     const months = {}; L.forEach((p) => (months[(p.date || '').slice(0, 7)] ||= []).push(p));
     const byCat = {}; out.forEach((p) => { const k = p.cat || 'No category'; byCat[k] = round2((byCat[k] || 0) + (+p.amount || 0)); });
     const catLine = Object.keys(byCat).length > 1 || (Object.keys(byCat)[0] && Object.keys(byCat)[0] !== 'No category')
@@ -1036,7 +1046,7 @@
         <div class="filters">${seg('pMode', ui.pMode, MODES, 'modes')}</div>
         <div class="filters">
           <select data-sel="pRange" aria-label="Period">${[['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['lastyear', 'Last year'], ['all', 'All time']].map(([v, l]) => `<option value="${v}"${v === ui.pRange ? ' selected' : ''}>${l}</option>`).join('')}</select>
-          ${seg('pMethod', ui.pMethod, [['all', 'Any'], ['check', '🧾 Checks'], ['cash', '💵 Cash'], ['other', '💳 Other']])}
+          ${seg('pMethod', ui.pMethod, [['all', 'Any'], ['check', '🧾 Checks'], ['cash', '💵 Cash'], ['card', '💳 Credit Card'], ['other', '🔸 Other']])}
           ${seg('pDir', ui.pDir, [['all', 'Both'], ['out', 'Paid'], ['in', 'Received']])}
           <select data-sel="pCat" aria-label="Category">${catOpts.map(([v, l]) => `<option value="${esc(v)}"${(ui.pCat || 'all') === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
           ${any ? '<button type="button" class="linklike small" data-csv>⬇ Download CSV</button>' : ''}<button type="button" class="linklike small" data-report>📑 Year report</button>${D.trash.some((t) => t.list === 'pays') ? `<button type="button" class="linklike small" data-go-trash>🗑 Recently deleted (${D.trash.filter((t) => t.list === 'pays').length})</button>` : ''}
@@ -1048,8 +1058,8 @@
   function csv() {
     const scope = ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : null;
     const L = filteredPays(scope), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Date', 'Paid/Received', 'Method', 'Check #', 'Name', 'Amount', 'For', 'Category', 'Memo', 'Photos']]
-      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
+    const rows = [['Date', 'Paid/Received', 'Method', 'Check #', 'Card', 'Name', 'Amount', 'For', 'Category', 'Memo', 'Photos']]
+      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', cardTxt(p), p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
     download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-payments-${scope ? scope + '-' : ''}${today()}.csv`);
   }
   // keep the cursor in a search/add box while the list redraws
@@ -1152,12 +1162,12 @@
       const words = q.split(/\s+/), hit = (txt) => words.every((w) => txt.toLowerCase().includes(w));
       const T = D.todos.filter((r) => hit([r.title, r.notes, r.cat, (r.steps || []).map((x) => x.t).join(' '), r.bill && r.bill.party, r.due, fmtDue(r), r.special].join(' ')))
         .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9').localeCompare(String(b.due || '9'))).slice(0, 25);
-      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1]].join(' ')))
+      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4].join(' ')))
         .sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
       const H = window.Joy ? holsBetween(today(), addDays(today(), 400)).filter((h) => h.day === 1 && hit(h.name)).slice(0, 4) : [];
       const G = gDays(addDays(today(), -31), addDays(today(), 400)).filter((x) => x.first && hit([x.e.title, x.e.loc, x.e.desc, x.cal].join(' '))).slice(0, 15);
       box.innerHTML = (T.length ? `<h4>🔮 Reminders</h4>${T.map((r) => `<button type="button" class="sitem" data-s-todo="${esc(r.id)}"><span>${r.done ? '✅' : r.special === 'birthday' ? '🎂' : '🔮'}</span><b>${esc(showTitle(r))}</b><em>${esc(fmtDue(r) || 'Anytime')}</em></button>`).join('')}` : '')
-        + (P.length ? `<h4>💵 Payments</h4>${P.map((p) => `<button type="button" class="sitem" data-s-pay="${esc(p.id)}"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}${p.checkNo ? ' · #' + esc(p.checkNo) : ''}</b><em>${esc(fmtDate(p.date, true))} · ${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</em></button>`).join('')}` : '')
+        + (P.length ? `<h4>💵 Payments</h4>${P.map((p) => `<button type="button" class="sitem" data-s-pay="${esc(p.id)}"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}${p.checkNo ? ' · #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' · ' + esc(cardTxt(p)) : ''}</b><em>${esc(fmtDate(p.date, true))} · ${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</em></button>`).join('')}` : '')
         + (G.length ? `<h4>📅 Google Calendar</h4>${G.map((x) => `<button type="button" class="sitem" data-s-g="${esc(x.d)}"><span><i class="gdot" style="background:${esc(x.color)}"></i></span><b>${esc(x.e.title)}</b><em>${esc(fmtDate(x.d, true))}</em></button>`).join('')}` : '')
         + (H.length ? `<h4>🎉 Holidays</h4>${H.map((h) => `<div class="sitem"><span>${h.icon}</span><b>${esc(h.name)}</b><em>${esc(fmtDate(h.d, true))}</em></div>`).join('')}` : '')
         || '<p class="muted">Nothing found.</p>';
@@ -1180,7 +1190,7 @@
     const group = (arr, key) => { const g = {}; arr.forEach((p) => { const k = key(p); g[k] = round2((g[k] || 0) + (+p.amount || 0)); }); return Object.entries(g).sort((a, b) => b[1] - a[1]); };
     const months = [...Array(12)].map((_, i) => { const m = `${y}-${pad(i + 1)}`, x = L.filter((p) => p.date.slice(0, 7) === m); return [new Date(y, i, 15).toLocaleDateString(undefined, { month: 'long' }), sum(x.filter((p) => p.dir !== 'in')), sum(x.filter((p) => p.dir === 'in'))]; });
     return { L, out, inn, paid: sum(out), got: sum(inn), byCatOut: group(out, (p) => p.cat || 'No category'), byCatIn: group(inn, (p) => p.cat || 'No category'),
-      byMethod: group(out, (p) => (METHODS[p.method] || METHODS.other)[1]), byScope: group(out, (p) => (SCOPES[p.scope] || SCOPES.business)[1]), months, checks: out.filter((p) => p.method === 'check').sort((a, b) => (+a.checkNo || 0) - (+b.checkNo || 0) || a.date.localeCompare(b.date)) };
+      byMethod: group(out, (p) => (METHODS[p.method] || METHODS.other)[1]), byCard: group(out.filter((p) => p.method === 'card'), (p) => cardTxt(p) || 'Credit Card'), byScope: group(out, (p) => (SCOPES[p.scope] || SCOPES.business)[1]), months, checks: out.filter((p) => p.method === 'check').sort((a, b) => (+a.checkNo || 0) - (+b.checkNo || 0) || a.date.localeCompare(b.date)) };
   }
   function reportHTML(y, sc) {
     const R = yearData(y, sc), t = (rows, h) => `<table><thead><tr>${h.map((x, i) => `<th${i ? ' class="n"' : ''}>${x}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td${i ? ' class="n"' : ''}>${c}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${h.length}" class="muted">Nothing</td></tr>`}</tbody></table>`;
@@ -1189,6 +1199,7 @@
       <div class="rep-grid"><div><h3>Paid by category</h3>${t(R.byCatOut.map(([k, v]) => [esc(k), money(v)]), ['Category', 'Paid'])}</div>
       <div><h3>Received by category</h3>${t(R.byCatIn.map(([k, v]) => [esc(k), money(v)]), ['Category', 'Received'])}</div>
       <div><h3>Paid by method</h3>${t(R.byMethod.map(([k, v]) => [esc(k), money(v)]), ['Method', 'Paid'])}</div>
+      ${R.byCard.length ? `<div><h3>Paid by credit card</h3>${t(R.byCard.map(([k, v]) => [esc(k), money(v)]), ['Card', 'Paid'])}</div>` : ''}
       ${sc ? '' : `<div><h3>Business / personal</h3>${t(R.byScope.map(([k, v]) => [esc(k), money(v)]), ['For', 'Paid'])}</div>`}</div>
       <h3>By month</h3>${t(R.months.filter((m) => m[1] || m[2]).map((m) => [m[0], money(m[1]), money(m[2]), money(round2(m[2] - m[1]))]), ['Month', 'Paid', 'Received', 'Net'])}
       <h3>Checks written (${R.checks.length})</h3>${t(R.checks.map((p) => [esc(p.checkNo ? '#' + p.checkNo : '—') + ' · ' + esc(fmtDate(p.date, true)), esc(p.party || ''), esc(p.cat || ''), money(p.amount)]), ['Check', 'To', 'Category', 'Amount'])}</div>`;
@@ -1211,8 +1222,8 @@
         w.document.close(); return;
       }
       if (e.target.closest('#repCsv')) {
-        const R = yearData(y, sc), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`, rows = [[`Remember-All ${y} report${sc ? ' — ' + SCOPES[sc][1] : ''}`], [], ['Paid', R.paid], ['Received', R.got], ['Net', round2(R.got - R.paid)], [], ['Paid by category', 'Amount'], ...R.byCatOut, [], ['Received by category', 'Amount'], ...R.byCatIn, [], ['Paid by method', 'Amount'], ...R.byMethod, [], ['Month', 'Paid', 'Received', 'Net'], ...R.months.map((m) => [m[0], m[1], m[2], round2(m[2] - m[1])]), [],
-          ['Date', 'Paid/Received', 'Method', 'Check #', 'Name', 'Amount', 'For', 'Category', 'Memo'], ...R.L.sort((a, b) => a.date.localeCompare(b.date)).map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || ''])];
+        const R = yearData(y, sc), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`, rows = [[`Remember-All ${y} report${sc ? ' — ' + SCOPES[sc][1] : ''}`], [], ['Paid', R.paid], ['Received', R.got], ['Net', round2(R.got - R.paid)], [], ['Paid by category', 'Amount'], ...R.byCatOut, [], ['Received by category', 'Amount'], ...R.byCatIn, [], ['Paid by method', 'Amount'], ...R.byMethod, [], ...(R.byCard.length ? [['Paid by credit card', 'Amount'], ...R.byCard, []] : []), ['Month', 'Paid', 'Received', 'Net'], ...R.months.map((m) => [m[0], m[1], m[2], round2(m[2] - m[1])]), [],
+          ['Date', 'Paid/Received', 'Method', 'Check #', 'Card', 'Name', 'Amount', 'For', 'Category', 'Memo'], ...R.L.sort((a, b) => a.date.localeCompare(b.date)).map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', cardTxt(p), p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || ''])];
         download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-${y}-report${sc ? '-' + sc : ''}.csv`);
       }
     });
