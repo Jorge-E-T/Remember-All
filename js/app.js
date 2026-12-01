@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.11.30o';
+  const APP_VERSION = '2026.11.30p';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -530,11 +530,13 @@
   }
   function render(v = currentView()) {
     if (!KEY) return;
+    const keepY = scrollY;
     rollSpecials(); holConfigure(); applyLayout(); paintPill();
     if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'settings') renderSettings();
     Orb.mount($('#topOrb'), 50, mood());
     decorateCards();
     if ($('#rmbList')) paintRemember();
+    if (Math.abs(scrollY - keepY) > 2) scrollTo(0, keepY);
   }
   const refresh = () => render();
   /* ---------- SIZABLE CARDS (drag the corner; double-click/tap twice to reset) — sizes are kept per device ---------- */
@@ -1444,7 +1446,12 @@
       const r = e.target.closest && e.target.closest('[data-drag]'); if (!dragKey || !r || r.dataset.drag !== dragList) return; e.preventDefault();
       if (r.dataset.key !== dragKey) moveIn(dragList, dragKey, 0, r.dataset.key);
     });
-    addEventListener('resize', debounce(() => { const h = $('#view-home'); if (KEY && h) { delete h.dataset.sig; if (currentView() === 'home') renderHome(); } }, 300));
+    let lastW = innerWidth;
+    addEventListener('resize', debounce(() => {
+      if (Math.abs(innerWidth - lastW) < 40) return; // phone address bar hiding/showing only changes the height
+      const before = lastW; lastW = innerWidth; if ((before < 640) === (innerWidth < 640)) return; // same phone/computer layout → nothing to rebuild
+      const h = $('#view-home'); if (KEY && h) { delete h.dataset.sig; if (currentView() === 'home') renderHome(); }
+    }, 300));
     document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } }, true);
     document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } });
     // the date changes at midnight — redraw if the app stays open
