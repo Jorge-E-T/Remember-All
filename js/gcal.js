@@ -210,13 +210,13 @@
     list.forEach((c) => { if (c.id === ownCal || c.deleted) return; cals[c.id] = { name: c.summaryOverride || c.summary || c.id, color: c.backgroundColor || '#4285f4', primary: !!c.primary }; });
     let show = cfg().gShow;
     if (!Array.isArray(show)) { show = Object.keys(cals).filter((k) => cals[k].primary); RA().setCfg({ gShow: show }); }
-    const from = RA().addDays(RA().today(), -31), to = RA().addDays(RA().today(), 400), events = [];
+    const from = RA().addDays(RA().today(), -14), to = RA().addDays(RA().today(), 200), events = [];
     for (const id of show.filter((k) => cals[k])) {
       const items = await listAll(`/calendars/${encodeURIComponent(id)}/events?singleEvents=true&orderBy=startTime&maxResults=2500&timeMin=${encodeURIComponent(from + 'T00:00:00Z')}&timeMax=${encodeURIComponent(to + 'T23:59:59Z')}`);
       items.forEach((e) => {
         if (e.status === 'cancelled' || !e.start) return;
         const w = when(e);
-        events.push({ id: e.id, cal: id, title: e.summary || '(no title)', ...w, loc: e.location || '', desc: plain(e.description).slice(0, 400), link: e.htmlLink || '' });
+        events.push({ id: e.id, cal: id, title: e.summary || '(no title)', ...w, loc: e.location || '', desc: plain(e.description).slice(0, 200), link: e.htmlLink || '' });
       });
     }
     RA().setGcache({ fetchedAt: Date.now(), cals, events });

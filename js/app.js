@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.01b';
+  const APP_VERSION = '2026.12.01d';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -87,11 +87,11 @@
 
   let KEY = null;
   // gone = ids deleted (with when), dirty = ids changed here that the cloud hasn't got yet
-  const D = { todos: [], pays: [], gone: {}, dirty: {}, cfg: null, gcache: null, photos: {}, prefs: { autoLock: 15 } };
+  const D = { todos: [], pays: [], gone: {}, dirty: {}, cfg: null, gcache: null, trash: [], photos: {}, prefs: { autoLock: 15 } };
   let saving = Promise.resolve();
   const persistNow = () => { if (!KEY) return saving; const { photos, ...rest } = D, snap = clone(rest), k = KEY; saving = saving.then(async () => kvSet('data', await seal(k, snap))).catch((e) => toast('Could not save: ' + e.message, 'err')); return saving; };
   const persist = debounce(persistNow, 200);
-  function loadInto(d) { D.todos = d.todos || []; D.pays = d.pays || []; D.gone = d.gone || {}; D.dirty = d.dirty || {}; D.cfg = d.cfg || null; D.gcache = d.gcache || null; D.photos = {}; D.prefs = { autoLock: 15, ...(d.prefs || {}) }; }
+  function loadInto(d) { D.todos = d.todos || []; D.pays = d.pays || []; D.gone = d.gone || {}; D.dirty = d.dirty || {}; D.cfg = d.cfg || null; D.gcache = d.gcache || null; D.trash = d.trash || []; D.photos = {}; D.prefs = { autoLock: 15, ...(d.prefs || {}) }; }
 
   /* =====================================================
      LOCK SCREEN
@@ -210,6 +210,7 @@
     if (window.Sync) Sync.start();
     if (window.GCal) GCal.kick();
     startFx();
+    setTimeout(dailySnapshot, 3000);
     // home-screen shortcuts: ?do=todo / pay / say / saypay / search
     const act = new URLSearchParams(location.search).get('do');
     if (act) {
@@ -237,23 +238,122 @@
   const kick = () => { if (window.Sync) Sync.kick(); if (window.GCal) GCal.kick(); };
   // settings shared by all your devices (Google Calendar choices) — synced like a record
   function setCfg(patch) { D.cfg = { ...(D.cfg || {}), ...patch, id: 'cfg', updatedAt: Math.max(Date.now(), ((D.cfg || {}).updatedAt || 0) + 1) }; D.dirty.cfg = 1; persist(); if (window.Sync) Sync.kick(); }
+  /* ---------- SNAPSHOTS: an encrypted copy of everything, kept on this device ----------
+     automatic once a day + before anything risky; "Take a snapshot now" in Settings. Photos aren't copied (they stay until deleted for good). */
+  const SNAP_KEEP = 25;
+  async function takeSnapshot(reason) {
+    if (!KEY) return;
+    const at = Date.now(), body = { at, reason, todos: D.todos, pays: D.pays, trash: D.trash, cfg: D.cfg };
+    try {
+      await kvSet('snap:' + at, { at, reason, n: [D.todos.length, D.pays.length], box: await seal(KEY, body) });
+      const keys = (await kvKeys('snap:')).sort(); // oldest first
+      for (const k of keys.slice(0, Math.max(0, keys.length - SNAP_KEEP))) await kvDel(k);
+    } catch (e) { console.warn('snapshot failed', e); }
+  }
+  async function listSnapshots() { const out = []; for (const k of (await kvKeys('snap:').catch(() => [])).sort().reverse()) { const v = await kvGet(k); if (v) out.push({ key: k, at: v.at, reason: v.reason, n: v.n || [0, 0] }); } return out; }
+  async function readSnapshot(key) { const v = await kvGet(key); return open(KEY, v.box); }
+  async function resealSnapshots(oldKey, newKey) {
+    for (const k of await kvKeys('snap:').catch(() => [])) { try { const v = await kvGet(k); const b = await open(oldKey, v.box); await kvSet(k, { ...v, box: await seal(newKey, b) }); } catch (_) { /* ignore */ } }
+  }
+  async function dailySnapshot() {
+    let last = ''; try { last = localStorage.getItem('ra.snapDay') || ''; } catch (_) { /* ignore */ }
+    if (last === today()) return;
+    try { localStorage.setItem('ra.snapDay', today()); } catch (_) { /* ignore */ }
+    await takeSnapshot('daily');
+  }
+  async function restoreSnapshot(key, how) {
+    const snap = await readSnapshot(key);
+    await takeSnapshot('before restoring a snapshot');
+    const now = Date.now(), inSnap = new Set([...snap.todos, ...snap.pays].map((r) => r.id));
+    undoing = true; // one undo step is the snapshot taken just before
+    try {
+      if (how === 'replace') toTrash([...D.todos, ...D.pays].filter((r) => !inSnap.has(r.id)).map((r) => r.id));
+      let n = 0;
+      [['todos', snap.todos], ['pays', snap.pays]].forEach(([k, arr]) => arr.forEach((r) => {
+        const cur = D[k].find((x) => x.id === r.id);
+        if (how === 'replace' || !cur) { if (!cur || JSON.stringify({ ...cur, updatedAt: 0 }) !== JSON.stringify({ ...r, updatedAt: 0 })) { upsert(k, { ...clone(r), updatedAt: now }); n++; } }
+      }));
+      return n;
+    } finally { undoing = false; }
+  }
+  async function restoreSnapshotLatest() { const L = await listSnapshots(); const s0 = L.find((x) => /^before /.test(x.reason)); if (s0) { const n = await restoreSnapshot(s0.key, 'replace'); toast(`Put back as it was (${n} changed)`, 'ok'); } }
+
+  /* ---------- UNDO: every change can be taken back (↩ in the top bar, or Ctrl+Z) ---------- */
+  const UNDO = []; let undoing = false, undoGroup = null;
+  function whereIs(id) {
+    for (const k of ['todos', 'pays']) { const r = D[k].find((x) => x.id === id); if (r) return { where: k, rec: clone(r) }; }
+    const t = D.trash.find((x) => x.id === id); if (t) return { where: 'trash', entry: clone(t) };
+    return { where: null };
+  }
+  function noteUndo(id, kind) {
+    if (undoing) return;
+    if (!undoGroup) { undoGroup = { kind, items: new Map(), at: Date.now() }; UNDO.push(undoGroup); if (UNDO.length > 40) UNDO.shift(); const g = undoGroup; setTimeout(() => { if (undoGroup === g) undoGroup = null; }, 0); }
+    if (!undoGroup.items.has(id)) undoGroup.items.set(id, whereIs(id));
+    paintUndo();
+  }
+  const titleOfPrev = (p) => { const r = p.rec || (p.entry && p.entry.rec); return r ? (r.title || (r.party ? (r.dir === 'in' ? 'from ' : 'to ') + r.party : 'item')) : 'item'; };
+  function undoLabel(g) {
+    if (!g) return '';
+    const n = g.items.size, first = [...g.items.values()][0], what = n > 1 ? `${n} items` : `“${titleOfPrev(first)}”`;
+    return g.kind === 'delete' ? `Undo delete of ${what}` : first.where === null ? `Undo adding ${what}` : `Undo change to ${what}`;
+  }
+  function paintUndo() { const b = $('#btnUndo'); if (!b) return; const g = UNDO[UNDO.length - 1]; b.classList.toggle('hidden', !g || !KEY); if (g) { b.title = undoLabel(g) + ' (Ctrl+Z)'; b.setAttribute('aria-label', b.title); } }
+  function undoLast() {
+    const g = UNDO.pop(); if (!g) { toast('Nothing to undo'); return; }
+    undoing = true;
+    try {
+      [...g.items.entries()].reverse().forEach(([id, prev]) => {
+        if (prev.where === 'todos' || prev.where === 'pays') upsert(prev.where, clone(prev.rec));
+        else if (prev.where === 'trash') toTrash([id], prev.entry.deletedAt);
+        else toTrash([id]); // it was new: undoing the add puts it in Recently deleted
+      });
+    } finally { undoing = false; }
+    toast(undoLabel(g).replace(/^Undo/, 'Undone:') + ' ↩', 'ok'); paintUndo();
+  }
   function upsert(list, rec) {
+    noteUndo(rec.id, 'change');
     rec.updatedAt = Math.max(Date.now(), (rec.updatedAt || 0) + 1);
     const L = D[list], i = L.findIndex((x) => x.id === rec.id); if (i >= 0) L[i] = rec; else L.push(rec);
+    D.trash = D.trash.filter((t) => t.id !== rec.id);
     delete D.gone[rec.id]; D.dirty[rec.id] = 1; persist(); refresh(); kick();
   }
-  function dropIds(ids) { // delete several records (and remember they were deleted, for the other devices)
-    ids = [...ids]; D.pays.filter((p) => ids.includes(p.id)).forEach((p) => (p.photos || []).forEach((x) => ids.push(x)));
-    ids.forEach((id) => { if (D.photos[id]) { delete D.photos[id]; kvDel('ph:' + id).catch(() => {}); } });
-    const set = new Set(ids), now = Date.now();
-    ['todos', 'pays'].forEach((k) => { D[k] = D[k].filter((r) => !set.has(r.id)); });
-    ids.forEach((id) => { D.gone[id] = now; D.dirty[id] = 1; });
+  /* ---------- RECENTLY DELETED: deleting moves things to a recycle bin for 30 days (synced to all devices) ---------- */
+  const TRASH_DAYS = 30;
+  function toTrash(ids, deletedAt) {
+    const now = Date.now();
+    ids.forEach((id) => {
+      noteUndo(id, 'delete');
+      for (const k of ['todos', 'pays']) {
+        const i = D[k].findIndex((x) => x.id === id); if (i < 0) continue;
+        const rec = D[k][i]; D[k].splice(i, 1);
+        D.trash = D.trash.filter((t) => t.id !== id);
+        D.trash.push({ id, list: k, rec, deletedAt: deletedAt || now, updatedAt: Math.max(now, (rec.updatedAt || 0) + 1) });
+        D.dirty[id] = 1;
+      }
+    });
     persist(); refresh(); kick();
+  }
+  const dropIds = toTrash; // everything that "deletes" goes to Recently deleted first
+  function restoreFromTrash(ids) {
+    ids.forEach((id) => { const t = D.trash.find((x) => x.id === id); if (t) upsert(t.list, clone(t.rec)); });
+  }
+  function purge(ids) { // gone for good: also the photos of a payment
+    const now = Date.now(), all = [...ids];
+    D.trash.filter((t) => ids.includes(t.id) && t.list === 'pays').forEach((t) => (t.rec.photos || []).forEach((x) => all.push(x)));
+    all.forEach((id) => { if (D.photos[id]) { delete D.photos[id]; kvDel('ph:' + id).catch(() => {}); } D.gone[id] = now; D.dirty[id] = 1; });
+    D.trash = D.trash.filter((t) => !ids.includes(t.id));
+    persist(); refresh(); kick();
+  }
+  let purgedOn = '';
+  function autoPurge() {
+    if (purgedOn === today()) return; purgedOn = today();
+    const old = D.trash.filter((t) => Date.now() - (t.deletedAt || 0) > TRASH_DAYS * 86400000).map((t) => t.id);
+    if (old.length) purge(old);
   }
   function remove(list, rec, what) {
     if (!D[list].some((x) => x.id === rec.id)) return;
-    const before = clone(rec); dropIds([rec.id]);
-    toast(`${what} deleted`, '', { label: 'Undo', fn: () => upsert(list, before) });
+    toTrash([rec.id]);
+    toast(`${what} moved to Recently deleted`, '', { label: 'Undo', fn: () => restoreFromTrash([rec.id]) });
   }
   function nextDue(iso, rep) {
     const d = new Date((iso || today()) + 'T12:00:00'), day = d.getDate();
@@ -577,7 +677,7 @@
   function render(v = currentView()) {
     if (!KEY) return;
     const keepY = scrollY;
-    rollSpecials(); holConfigure(); applyLayout(); paintPill();
+    rollSpecials(); autoPurge(); holConfigure(); applyLayout(); paintPill(); paintUndo();
     if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'settings') renderSettings();
     Orb.mount($('#topOrb'), 50, mood());
     decorateCards();
@@ -838,14 +938,16 @@
       <button type="button" class="ic x" data-del="${esc(r.id)}" title="Delete" aria-label="Delete">✕</button></span></div>`;
   }
   function todoColumn(sc) {
-    let L = D.todos.filter(inScope(sc));
-    if (!ui.showDone) L = L.filter((r) => !r.done);
+    let L = D.todos.filter(inScope(sc)).filter((r) => !r.done);
+    const doneL = D.todos.filter(inScope(sc)).filter((r) => r.done).sort((a, b) => (b.doneAt || b.updatedAt || 0) - (a.doneAt || a.updatedAt || 0));
     sortTodos(L);
     const by = {}; L.forEach((r) => (by[bucket(r)] ||= []).push(r));
     const c = counts(D.todos.filter(inScope(sc)));
     const head = sc && ui.tMode === 'split' ? scopeHead(sc, ` <span class="muted small">${c.open} open${c.overdue ? ` · <b class="neg">${c.overdue} overdue</b>` : ''}</span>`) : '';
-    return `<div class="col">${head}${L.length ? Object.keys(GROUPS).filter((g) => by[g]).map((g) => `<div class="group g-${g}"><h4>${GROUPS[g]} <i class="pill">${by[g].length}</i></h4>${by[g].map((r) => todoRow(r, !sc)).join('')}</div>`).join('')
-      : `<div class="empty">✨ Nothing to remember${sc ? ' here' : ''}.</div>`}</div>`;
+    const doneBox = doneL.length ? `<details class="group g-done done-box" data-done-box ${ui.doneOpen === false ? '' : 'open'}><summary><h4>✅ Completed <i class="pill">${doneL.length}</i></h4></summary>
+      <p class="muted small">Tick ○ again to bring one back. “Clear completed” moves them to Recently deleted.</p>${limited('done-' + (sc || 'all'), doneL, 15, (r) => todoRow(r, !sc))}</details>` : '';
+    return `<div class="col">${head}${L.length ? Object.keys(GROUPS).filter((g) => g !== 'done' && by[g]).map((g) => `<div class="group g-${g}"><h4>${GROUPS[g]} <i class="pill">${by[g].length}</i></h4>${by[g].map((r) => todoRow(r, !sc)).join('')}</div>`).join('')
+      : `<div class="empty">✨ Nothing to remember${sc ? ' here' : ''}.</div>`}${doneBox}</div>`;
   }
   function renderTodos() {
     const box = $('#view-todo'), keep = keepFocus(box);
@@ -860,8 +962,8 @@
           <select name="s" aria-label="Business or personal">${opt(SCOPES, sc0)}</select>
           <button class="btn btn-primary" type="submit">＋ Add</button><button class="btn" type="button" data-more title="Add with time, repeat and notes">More…</button></form>
         <div class="filters">${seg('tMode', ui.tMode, MODES, 'modes')}
-          <label class="tog"><input type="checkbox" data-show-done ${ui.showDone ? 'checked' : ''}> Show done${doneN ? ` (${doneN})` : ''}</label>
-          ${doneN ? '<button type="button" class="linklike small" data-clear-done>Clear done</button>' : ''}</div></div>
+          ${doneN ? '<button type="button" class="linklike small" data-clear-done>Clear completed</button>' : ''}
+          ${D.trash.length ? `<button type="button" class="linklike small" data-go-trash>🗑 Recently deleted (${D.trash.length})</button>` : ''}</div></div>
       <div class="${scopes.length > 1 ? 'split' : ''}">${scopes.map(todoColumn).join('')}</div></div>`;
     const form = $('#quickAdd');
     form.addEventListener('submit', (e) => {
@@ -937,7 +1039,7 @@
           ${seg('pMethod', ui.pMethod, [['all', 'Any'], ['check', '🧾 Checks'], ['cash', '💵 Cash'], ['other', '💳 Other']])}
           ${seg('pDir', ui.pDir, [['all', 'Both'], ['out', 'Paid'], ['in', 'Received']])}
           <select data-sel="pCat" aria-label="Category">${catOpts.map(([v, l]) => `<option value="${esc(v)}"${(ui.pCat || 'all') === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
-          ${any ? '<button type="button" class="linklike small" data-csv>⬇ Download CSV</button>' : ''}<button type="button" class="linklike small" data-report>📑 Year report</button>
+          ${any ? '<button type="button" class="linklike small" data-csv>⬇ Download CSV</button>' : ''}<button type="button" class="linklike small" data-report>📑 Year report</button>${D.trash.some((t) => t.list === 'pays') ? `<button type="button" class="linklike small" data-go-trash>🗑 Recently deleted (${D.trash.filter((t) => t.list === 'pays').length})</button>` : ''}
         </div></div>
       <div class="${split ? 'split' : ''}">${scopes.map((sc) => payColumn(sc, split)).join('')}</div></div>`;
     if (window.Voice) Voice.attach(box);
@@ -1302,6 +1404,8 @@
       <div class="card set-card" id="catCard"><h3>🏷️ Categories</h3><p class="muted small">Used for reminders and payments, and for the totals in Payments and the year report.</p>
         <div class="cat-edit">${cats().map((c, i) => `<span class="cat-e"><input value="${esc(c)}" data-cat-ren="${i}" aria-label="Category name"><button type="button" class="ic x" data-cat-del="${i}" title="Remove" aria-label="Remove ${esc(c)}">✕</button></span>`).join('')}</div>
         <div class="addrow" style="margin-top:8px"><input id="catNew" placeholder="New category" data-mic><button type="button" class="btn btn-sm" data-cat-add>＋ Add</button><button type="button" class="linklike small" data-cat-reset>Use the starter list</button></div></div>
+      <div class="card set-card" id="trashCard">${trashCard()}</div>
+      <div class="card set-card" id="snapCard"><h3>🕘 Snapshots</h3><p class="muted small">Loading…</p></div>
       <div class="card set-card" id="syncCard"></div>
       <div class="card set-card" id="gcalCard"></div>
       <div class="card set-card"><h3>🎤 Speaking</h3>
@@ -1320,20 +1424,55 @@
         <div class="set-row"><button class="btn" type="button" id="btnChangePw">Change password</button><button class="btn" type="button" data-lock>🔒 Lock now</button></div></div>
       <div class="card set-card"><h3>📲 Put it on your home screen</h3>
         <p><b>iPhone:</b> open this page in Safari → Share button → <b>Add to Home Screen</b>.<br><b>Android:</b> open it in Chrome → ⋮ menu → <b>Install app</b> (or Add to Home screen).<br><b>PC:</b> in Chrome or Edge, click the install icon at the right end of the address bar.</p></div>
-      <div class="card set-card"><h3>🧹 Start over</h3><p class="muted">Deletes every reminder and payment${window.Sync && Sync.isOn() ? ' — on every synced device too' : ''}.</p><button class="btn btn-danger" type="button" id="btnWipe">Erase everything</button></div>
+      <div class="card set-card"><h3>🧹 Start over</h3><p class="muted">Moves every reminder and payment to Recently deleted${window.Sync && Sync.isOn() ? ' — on every synced device too' : ''}. You can bring them back for 30 days.</p><button class="btn btn-danger" type="button" id="btnWipe">Erase everything</button></div>
       <p class="muted small" style="text-align:center">Remember-All · version ${APP_VERSION}</p>`;
     if (window.Sync) Sync.renderCard($('#syncCard')); else $('#syncCard').remove();
     if (window.GCal) GCal.renderCard($('#gcalCard')); else $('#gcalCard').remove();
     $('#setLang').onchange = (e) => { try { localStorage.setItem('ra.voiceLang', e.target.value); } catch (_) { /* ignore */ } toast('Saved', 'ok'); };
-    paintUnlock();
+    paintUnlock(); paintSnapshots();
     $('#setAutoLock').onchange = (e) => { D.prefs.autoLock = +e.target.value; persist(); toast('Saved', 'ok'); };
     $('#btnBackup').onclick = backup;
     $('#btnRestore').onclick = restore;
     $('#btnChangePw').onclick = changePw;
     $('#btnWipe').onclick = async () => {
       if (!(await confirmBox('Erase everything?', `${D.todos.length} reminders and ${D.pays.length} payments will be deleted${window.Sync && Sync.isOn() ? ' from every synced device' : ''}. Download a backup first if you might want them back.`, 'Erase', true))) return;
-      dropIds([...D.todos, ...D.pays].map((r) => r.id)); toast('Everything erased', 'ok');
+      await takeSnapshot('before erasing everything');
+      dropIds([...D.todos, ...D.pays].map((r) => r.id)); toast('Everything moved to Recently deleted (kept 30 days)', 'ok', { label: 'Undo', fn: undoLast });
     };
+  }
+  const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} day${Math.round(m / 1440) === 1 ? '' : 's'} ago`; };
+  function trashCard() {
+    const L = [...D.trash].sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+    const label = (t) => t.list === 'pays' ? `💵 ${t.rec.dir === 'in' ? 'From' : 'To'} ${esc(t.rec.party || '—')} · ${money(t.rec.amount)} · ${esc(fmtDate(t.rec.date || today(), true))}` : `${t.rec.done ? '✅' : '🔮'} ${esc(showTitle(t.rec))}${t.rec.due ? ' · ' + esc(fmtDate(t.rec.due, true)) : ''}`;
+    return `<h3>🗑 Recently deleted</h3><p class="muted small">Deleted reminders and payments stay here for ${TRASH_DAYS} days on all your devices, then they’re gone for good.</p>
+      ${L.length ? `<div class="set-row" style="margin-bottom:8px"><button type="button" class="btn btn-sm btn-primary" data-trash-all>↩ Restore all (${L.length})</button><button type="button" class="btn btn-sm btn-danger" data-trash-empty>Delete all for good</button></div>
+        ${limited('trash', L, 20, (t) => `<div class="mini trash-row"><span class="t">${label(t)}</span><em>${esc(ago(t.deletedAt))}</em><button type="button" class="btn btn-sm" data-trash-restore="${esc(t.id)}">↩ Restore</button><button type="button" class="ic x" data-trash-purge="${esc(t.id)}" title="Delete for good" aria-label="Delete for good">✕</button></div>`)}`
+        : '<p class="muted">Nothing here.</p>'}`;
+  }
+  async function paintSnapshots() {
+    const el = $('#snapCard'); if (!el) return;
+    const L = await listSnapshots();
+    const why = (r) => r === 'daily' ? '📅 Daily' : r === 'manual' ? '📸 You took it' : '🛟 ' + r.replace(/^before /, 'Before ');
+    el.innerHTML = `<h3>🕘 Snapshots</h3><p class="muted small">An encrypted copy of all your reminders and payments, kept on this device: one each day, one before anything risky (clearing, erasing, restoring), and any you take. The last ${SNAP_KEEP} are kept.</p>
+      <div class="set-row" style="margin-bottom:8px"><button type="button" class="btn btn-sm btn-primary" data-snap-take>📸 Take a snapshot now</button></div>
+      ${L.length ? limited('snaps', L, 8, (x) => `<div class="mini snap-row"><span class="t">${esc(new Date(x.at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))} <small class="muted">· ${esc(why(x.reason))} · ${x.n[0]} reminders, ${x.n[1]} payments</small></span><button type="button" class="btn btn-sm" data-snap-restore="${esc(x.key)}">Restore…</button><button type="button" class="ic" data-snap-dl="${esc(x.key)}" title="Download as a backup file" aria-label="Download">⬇</button></div>`)
+        : '<p class="muted">No snapshots yet — the first one is made automatically today.</p>'}`;
+  }
+  async function snapshotDialog(key) {
+    const L = await listSnapshots(), x = L.find((y) => y.key === key); if (!x) return;
+    const snap = await readSnapshot(key);
+    const cur = new Set([...D.todos, ...D.pays].map((r) => r.id)), missing = [...snap.todos, ...snap.pays].filter((r) => !cur.has(r.id));
+    const how = await modal({ title: '🕘 Restore a snapshot', body: `<p>Snapshot from <b>${esc(new Date(x.at).toLocaleString())}</b>: ${snap.todos.length} reminders and ${snap.pays.length} payments.</p>
+      <p><b>Add what’s missing</b> brings back the ${missing.length} item${missing.length === 1 ? '' : 's'} that aren’t in your list now${missing.length ? ` (${missing.slice(0, 4).map((r) => '“' + esc(r.title || r.party || '') + '”').join(', ')}${missing.length > 4 ? '…' : ''})` : ''} and changes nothing else.</p>
+      <p><b>Go back to it</b> makes your list exactly like the snapshot (anything newer goes to Recently deleted). A snapshot of now is taken first, so you can always come back.</p>`,
+      buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: `Add what’s missing (${missing.length})`, value: 'merge', cls: 'btn-primary' }, { label: 'Go back to it', value: 'replace', cls: 'btn-danger' }] });
+    if (!how) return;
+    const n = await restoreSnapshot(key, how);
+    toast(how === 'merge' ? `${n} item${n === 1 ? '' : 's'} brought back ✓` : 'Back to the snapshot ✓', 'ok'); paintSnapshots();
+  }
+  async function snapshotDownload(key) {
+    const snap = await readSnapshot(key);
+    download(new Blob([JSON.stringify({ app: 'Remember-All', version: 1, appVersion: APP_VERSION, exported: new Date(snap.at).toISOString(), todos: snap.todos, pays: snap.pays }, null, 1)], { type: 'application/json' }), `Remember-All-snapshot-${toISO(new Date(snap.at))}.json`);
   }
   const UNLOCK_NOTES = {
     password: 'You type your Remember-All password each time you open the app. Safest.',
@@ -1363,9 +1502,10 @@
         buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Add to my list', value: 'merge', cls: '' }, { label: 'Replace all', value: 'replace', cls: 'btn-danger' }] });
       if (!how) return;
       const now = Date.now();
+      await takeSnapshot('before restoring a backup');
       if (how === 'replace') {
         const keep = new Set([...data.todos, ...data.pays].map((r) => r.id));
-        [...D.todos, ...D.pays].forEach((r) => { if (!keep.has(r.id)) { D.gone[r.id] = now; D.dirty[r.id] = 1; } });
+        toTrash([...D.todos, ...D.pays].filter((r) => !keep.has(r.id)).map((r) => r.id));
         D.todos = data.todos.map((r) => ({ ...r, updatedAt: now })); D.pays = data.pays.map((r) => ({ ...r, updatedAt: now }));
         [...D.todos, ...D.pays].forEach((r) => { delete D.gone[r.id]; D.dirty[r.id] = 1; });
       } else ['todos', 'pays'].forEach((k) => {
@@ -1373,7 +1513,8 @@
         data[k].forEach((r) => { const h = have.get(r.id); if (!h || (r.updatedAt || 0) > (h.updatedAt || 0)) { have.set(r.id, { ...r, updatedAt: Math.max(now, (r.updatedAt || 0)) }); delete D.gone[r.id]; D.dirty[r.id] = 1; } });
         D[k] = [...have.values()];
       });
-      persist(); refresh(); kick(); toast('Backup restored', 'ok');
+      const live = new Set([...D.todos, ...D.pays].map((r) => r.id)); D.trash = D.trash.filter((t) => !live.has(t.id));
+      persist(); refresh(); kick(); toast('Backup restored', 'ok', { label: 'Undo', fn: () => restoreSnapshotLatest() });
     };
     i.click();
   }
@@ -1390,7 +1531,7 @@
         if (n !== $('#pwNew2', b).value) { e.textContent = 'The new passwords don’t match.'; return false; }
         try { await tryMeta(o, await kvGet('meta')); } catch (_) { e.textContent = 'The current password is wrong.'; return false; }
         const m = await makeMeta(n); await saving;
-        KEY = m.key; await persistNow(); await kvSet('meta', m.meta); await resealPhotos();
+        const oldKey = KEY; KEY = m.key; await persistNow(); await kvSet('meta', m.meta); await resealPhotos(); await resealSnapshots(oldKey, KEY);
         if ((await unlockPref()).mode !== 'password') await kvSet('devkey', KEY);
         if (synced) await Sync.passwordChanged(m.meta);
         return true;
@@ -1416,10 +1557,17 @@
      ===================================================== */
   window.RA = {
     D, esc, toast, modal, closeModal, confirmBox, kvGet, kvSet, seal, open, tryMeta, persist, persistNow, refresh,
-    key: () => KEY, setCfg, endOf, addDays, today, showTitle, money, uid, upsert, dropIds,
-    setGcache(o) { D.gcache = { ...o, id: 'gcache', updatedAt: Math.max(Date.now(), ((D.gcache || {}).updatedAt || 0) + 1) }; D.dirty.gcache = 1; persist(); refresh(); if (window.Sync) Sync.kick(); },
+    key: () => KEY, setCfg, endOf, addDays, today, showTitle, money, uid, upsert, dropIds, undoLast, takeSnapshot,
+    setGcache(o) {
+      // keep the copy small enough to sync (cloud limit 1 MB): shorten notes, then drop them, then keep the events closest to today
+      let ev = (o.events || []).slice(); const size = () => JSON.stringify(ev).length, LIM = 420000;
+      if (size() > LIM) ev = ev.map((e) => ({ ...e, desc: (e.desc || '').slice(0, 80) }));
+      if (size() > LIM) ev = ev.map((e) => ({ ...e, desc: '', link: '' }));
+      if (size() > LIM) { const td = today(); ev.sort((a, b) => Math.abs(daysBetween(td, a.start)) - Math.abs(daysBetween(td, b.start))); while (ev.length && size() > LIM) ev = ev.slice(0, Math.floor(ev.length * 0.9)); ev.sort((a, b) => a.start.localeCompare(b.start)); }
+      o = { ...o, events: ev };
+      D.gcache = { ...o, id: 'gcache', updatedAt: Math.max(Date.now(), ((D.gcache || {}).updatedAt || 0) + 1) }; D.dirty.gcache = 1; persist(); refresh(); if (window.Sync) Sync.kick(); },
     // the cloud copy uses another password/salt: re-lock this device's data with that key
-    async adoptMeta(key, meta) { await saving; KEY = key; await kvSet('meta', meta); await persistNow(); await resealPhotos(); if ((await unlockPref()).mode !== 'password') await kvSet('devkey', KEY); },
+    async adoptMeta(key, meta) { await saving; const oldKey = KEY; KEY = key; await kvSet('meta', meta); await persistNow(); await resealPhotos(); if (oldKey) await resealSnapshots(oldKey, KEY); if ((await unlockPref()).mode !== 'password') await kvSet('devkey', KEY); },
     // a new device that joins from the cloud
     async startFromCloud(key, meta) { KEY = key; loadInto({}); await kvSet('meta', meta); await persistNow(); enterApp(false); },
     // put a record that came from the cloud into the lists (rec = null: deleted)
@@ -1430,13 +1578,18 @@
         if (rec) savePhoto(rec).catch(() => {}); else { delete D.photos[id]; kvDel('ph:' + id).catch(() => {}); D.gone[id] = Math.max(D.gone[id] || 0, u || Date.now()); }
         return;
       }
+      if (kind === 'trash') {
+        for (const k of ['todos', 'pays']) { const i = D[k].findIndex((x) => x.id === id); if (i >= 0) D[k].splice(i, 1); }
+        D.trash = D.trash.filter((t) => t.id !== id); if (rec) D.trash.push(rec); delete D.gone[id]; return;
+      }
       const list = kind === 'pay' ? 'pays' : 'todos';
       for (const k of ['todos', 'pays']) { const i = D[k].findIndex((x) => x.id === id); if (i >= 0 && (!rec || k !== list)) D[k].splice(i, 1); }
+      D.trash = D.trash.filter((t) => t.id !== id);
       if (!rec) { D.gone[id] = Math.max(D.gone[id] || 0, u || Date.now()); return; }
       delete D.gone[id];
       const L = D[list], i = L.findIndex((x) => x.id === id); if (i >= 0) L[i] = rec; else L.push(rec);
     },
-    findLocal(id) { if (id === 'cfg') return D.cfg ? { rec: D.cfg, kind: 'cfg' } : null; if (id === 'gcache') return D.gcache ? { rec: D.gcache, kind: 'gcache' } : null; if (D.photos[id]) return { rec: D.photos[id], kind: 'photo' }; for (const [k, kind] of [['todos', 'todo'], ['pays', 'pay']]) { const r = D[k].find((x) => x.id === id); if (r) return { rec: r, kind }; } return null; },
+    findLocal(id) { if (id === 'cfg') return D.cfg ? { rec: D.cfg, kind: 'cfg' } : null; if (id === 'gcache') return D.gcache ? { rec: D.gcache, kind: 'gcache' } : null; if (D.photos[id]) return { rec: D.photos[id], kind: 'photo' }; for (const [k, kind] of [['todos', 'todo'], ['pays', 'pay']]) { const r = D[k].find((x) => x.id === id); if (r) return { rec: r, kind }; } const t = D.trash.find((x) => x.id === id); if (t) return { rec: t, kind: 'trash' }; return null; },
     APP_VERSION
   };
 
@@ -1456,6 +1609,7 @@
     $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(null); });
     document.addEventListener('keydown', (e) => {
       if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-shake]')) { e.preventDefault(); e.target.click(); return; }
+      if (KEY && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && $('#modal').classList.contains('hidden') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); undoLast(); return; }
       if (KEY && $('#modal').classList.contains('hidden') && ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)))) { e.preventDefault(); searchDialog(); return; }
       if ($('#modal').classList.contains('hidden')) return;
       if (e.key === 'Escape') closeModal(null);
@@ -1478,6 +1632,15 @@
       if ((b = t.closest('[data-new-bday]'))) { todoDialog(null, { special: b.dataset.newBday, scope: 'personal', lead: 3 }); return; }
       if ((b = t.closest('[data-hol-remind]'))) { const [k, d] = b.dataset.holRemind.split('|'), h = window.Joy && (holConfigure(), Joy.list.find((x) => x.k === k)); todoDialog(null, { title: h ? `${h.icon} ${h.name}` : 'Holiday', due: d, scope: 'personal', lead: 7, cat: 'Gifts' }); return; }
       if (t.closest('[data-report]')) { reportDialog(); return; }
+      if (t.closest('[data-go-trash]')) { show('settings'); setTimeout(() => { const c = $('#trashCard'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80); return; }
+      if ((b = t.closest('[data-trash-restore]'))) { restoreFromTrash([b.dataset.trashRestore]); toast('Restored ✓', 'ok', { label: 'Undo', fn: undoLast }); return; }
+      if (t.closest('[data-trash-all]')) { const ids = D.trash.map((x) => x.id); restoreFromTrash(ids); toast(`${ids.length} restored ✓`, 'ok', { label: 'Undo', fn: undoLast }); return; }
+      if ((b = t.closest('[data-trash-purge]'))) { const id = b.dataset.trashPurge; confirmBox('Delete for good?', 'This can’t be undone (a snapshot may still have it).', 'Delete for good', true).then((ok) => { if (ok) purge([id]); }); return; }
+      if (t.closest('[data-trash-empty]')) { confirmBox('Delete everything here for good?', `${D.trash.length} item${D.trash.length === 1 ? '' : 's'} will be gone from all your devices. A snapshot is taken first.`, 'Delete for good', true).then(async (ok) => { if (!ok) return; await takeSnapshot('before emptying Recently deleted'); purge(D.trash.map((x) => x.id)); }); return; }
+      if (t.closest('[data-snap-take]')) { takeSnapshot('manual').then(() => { toast('Snapshot saved 📸', 'ok'); paintSnapshots(); }); return; }
+      if ((b = t.closest('[data-snap-restore]'))) { snapshotDialog(b.dataset.snapRestore); return; }
+      if ((b = t.closest('[data-snap-dl]'))) { snapshotDownload(b.dataset.snapDl); return; }
+      if (t.closest('#btnUndo')) { undoLast(); return; }
       if ((b = t.closest('[data-g-make]'))) { if ($('#rmbList')) closeModal(null); setTimeout(() => gMake(b.dataset.gMake), 30); return; }
       if ((b = t.closest('[data-expand]'))) { ui.expand = { ...(ui.expand || {}), [b.dataset.expand]: true }; saveUi(); refresh(); return; }
       if ((b = t.closest('[data-collapse]'))) { const x = { ...(ui.expand || {}) }; delete x[b.dataset.collapse]; ui.expand = x; saveUi(); refresh(); return; }
@@ -1519,8 +1682,8 @@
       if (t.closest('[data-clear-done]')) {
         const sc = ui.tMode === 'business' || ui.tMode === 'personal' ? ui.tMode : null;
         const done = D.todos.filter((r) => r.done).filter(inScope(sc));
-        confirmBox('Clear done reminders?', `${done.length} finished reminder${done.length === 1 ? '' : 's'} will be removed.`, 'Clear', true).then((ok) => {
-          if (!ok) return; dropIds(done.map((r) => r.id)); toast('Cleared', 'ok');
+        confirmBox('Clear done reminders?', `${done.length} finished reminder${done.length === 1 ? '' : 's'} will move to Recently deleted (you can bring them back for 30 days).`, 'Clear', true).then((ok) => {
+          if (!ok) return; takeSnapshot('before clearing done'); dropIds(done.map((r) => r.id)); toast(`${done.length} moved to Recently deleted`, 'ok', { label: 'Undo', fn: undoLast });
         });
         return;
       }
@@ -1564,7 +1727,7 @@
       const before = lastW; lastW = innerWidth; if ((before < 640) === (innerWidth < 640)) return; // same phone/computer layout → nothing to rebuild
       const h = $('#view-home'); if (KEY && h) { delete h.dataset.sig; if (currentView() === 'home') renderHome(); }
     }, 300));
-    document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } }, true);
+    document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-done-box]')) { ui.doneOpen = e.target.open; saveUi(); } }, true);
     document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } });
     // the date changes at midnight — redraw if the app stays open
     let day = today(); setInterval(() => { if (today() !== day) { day = today(); refresh(); } }, 60000);

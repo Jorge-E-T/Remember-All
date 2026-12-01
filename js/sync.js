@@ -145,35 +145,58 @@
     if (first && !m.fromCache) {
       first = false;
       // anything this device has that the cloud doesn't (or has older) goes up
-      [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : [])].forEach((r) => { if (!(r.id in remoteU) || (r.updatedAt || 0) > remoteU[r.id]) D.dirty[r.id] = 1; });
+      [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : []), ...(D.trash || [])].forEach((r) => { if (!(r.id in remoteU) || (r.updatedAt || 0) > remoteU[r.id]) D.dirty[r.id] = 1; });
       Object.entries(D.gone).forEach(([id, t]) => { if (!(id in remoteU) || t > remoteU[id]) D.dirty[id] = 1; });
       // forget very old delete markers that the cloud already has
       const old = Date.now() - 120 * 86400000; Object.entries(D.gone).forEach(([id, t]) => { if (t < old && !D.dirty[id]) delete D.gone[id]; });
       setState('ok'); lastSync = Date.now(); RA().persist(); push();
     } else if (state === 'ok') { lastSync = Date.now(); paint(); }
   }
+  // Firestore refuses a document over 1 MiB; keep well under it
+  const MAX_DOC = 900000;
+  let skipped = {}, failMsg = '';
   async function push() {
     if (state !== 'ok' || !RA().key()) return;
     if (pushing) { again = true; return; }
-    const D = RA().D, ids = Object.keys(D.dirty); if (!ids.length) return;
+    const D = RA().D, ids = Object.keys(D.dirty); if (!ids.length) { if (errMsg) { errMsg = ''; paint(); } return; }
     pushing = true; again = false; const g = gen, key = RA().key(), stamps = {};
+    const problems = [];
     try {
+      // reminders and payments first, then settings, then photos and the Google events copy
+      const rank = (id) => { const l = RA().findLocal(id); if (!l) return 0; return l.kind === 'todo' || l.kind === 'pay' || l.kind === 'trash' ? 0 : l.kind === 'cfg' ? 1 : l.kind === 'photo' ? 2 : 3; };
+      ids.sort((x, y) => rank(x) - rank(y));
       const ops = [];
       for (const id of ids) {
         const loc = RA().findLocal(id); let data;
         if (loc) data = { k: loc.kind, u: loc.rec.updatedAt || Date.now(), d: 0, ...(await RA().seal(key, loc.rec)) };
         else if (D.gone[id]) data = { u: D.gone[id], d: 1 };
         else { delete D.dirty[id]; continue; }
-        stamps[id] = data.u; ops.push({ path: `${recPath()}/${id}`, data });
+        const size = JSON.stringify(data).length;
+        if (size > MAX_DOC) { problems.push(`${loc ? ({ gcache: 'The Google events copy', photo: 'A photo' }[loc.kind] || 'One item') : 'One item'} is too big to sync (${Math.round(size / 1024)} KB)`); skipped[id] = data.u; continue; }
+        stamps[id] = data.u; ops.push({ id, path: `${recPath()}/${id}`, data });
       }
-      for (let i = 0; i < ops.length;) { let size = 0, j = i; while (j < ops.length && (j === i || size + (ops[j].data.ct || '').length < 4e6) && j - i < 400) { size += (ops[j].data.ct || '').length; j++; } await ad.commit(ops.slice(i, j)); i = j; }
-      if (g !== gen) return;
-      for (const [id, u] of Object.entries(stamps)) {
-        remoteU[id] = Math.max(remoteU[id] || 0, u);
-        const loc = RA().findLocal(id), cur = loc ? loc.rec.updatedAt : D.gone[id];
-        if (cur === u) delete D.dirty[id]; // changed again while uploading? then it stays for the next round
+      // small batches; if a batch is refused, send its items one by one so one bad item never blocks the rest
+      const done = [];
+      for (let i = 0; i < ops.length;) {
+        let size = 0, j = i;
+        while (j < ops.length && j - i < 100 && (j === i || size + (ops[j].data.ct || '').length < 3e6)) { size += (ops[j].data.ct || '').length; j++; }
+        const chunk = ops.slice(i, j); i = j;
+        try { await ad.commit(chunk.map(({ path, data }) => ({ path, data }))); done.push(...chunk); }
+        catch (e) {
+          if (/network|unavailable|offline|failed to fetch/i.test(String(e.code || '') + (e.message || ''))) throw e; // offline: try again later
+          for (const o of chunk) { try { await ad.commit([{ path: o.path, data: o.data }]); done.push(o); } catch (e2) { problems.push(friendly(e2)); } }
+        }
+        if (g !== gen) return;
       }
-      lastSync = Date.now(); RA().persist(); paint();
+      for (const o of done) {
+        const u = stamps[o.id]; remoteU[o.id] = Math.max(remoteU[o.id] || 0, u);
+        const loc = RA().findLocal(o.id), cur = loc ? loc.rec.updatedAt : D.gone[o.id];
+        if (cur === u) delete D.dirty[o.id]; // changed again while uploading? then it stays for the next round
+      }
+      lastSync = Date.now(); RA().persist();
+      failMsg = [...new Set(problems)].join(' · ');
+      errMsg = ''; paint();
+      if (problems.length) { clearTimeout(retryT); retryT = setTimeout(push, 60000); }
     } catch (e) {
       if (g === gen) { errMsg = friendly(e); paint(); clearTimeout(retryT); retryT = setTimeout(push, 30000); }
     } finally { pushing = false; }
@@ -211,7 +234,7 @@
     const D = RA().D;
     stop();
     await ad.setDoc(metaPath(), { salt: meta.salt, check: meta.check, created: meta.created, v: 1 });
-    [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : [])].forEach((r) => { D.dirty[r.id] = 1; }); Object.keys(D.gone).forEach((id) => { D.dirty[id] = 1; });
+    [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : []), ...(D.trash || [])].forEach((r) => { D.dirty[r.id] = 1; }); Object.keys(D.gone).forEach((id) => { D.dirty[id] = 1; });
     await RA().persistNow(); connect();
   }
   // a brand-new device: sign in to the cloud and open the list that's already there
@@ -246,9 +269,9 @@
     p.classList.toggle('hidden', !m);
     if (!m) return;
     const pend = Object.keys(RA().D.dirty || {}).length;
-    p.className = 'sync-pill ' + (state === 'ok' && errMsg ? 'bad' : state === 'ok' && pend ? 'busy' : m[2]);
-    p.innerHTML = `${m[0]}<span>${state === 'ok' && errMsg ? 'Offline' : state === 'ok' && pend ? 'Saving…' : m[1]}</span>`;
-    p.title = errMsg || (lastSync ? 'Last synced ' + new Date(lastSync).toLocaleTimeString() : '');
+    p.className = 'sync-pill ' + (state === 'ok' && (errMsg || failMsg) ? 'bad' : state === 'ok' && pend ? 'busy' : m[2]);
+    p.innerHTML = `${m[0]}<span>${state === 'ok' && errMsg ? 'Offline' : state === 'ok' && failMsg ? 'Sync problem' : state === 'ok' && pend ? 'Saving…' : m[1]}</span>`;
+    p.title = errMsg || failMsg || (lastSync ? 'Last synced ' + new Date(lastSync).toLocaleTimeString() : '');
   }
   function paint() { pill(); const c = document.getElementById('syncCard'); if (c) renderCard(c); }
   function renderCard(el) {
@@ -277,15 +300,17 @@
       return;
     }
     const pend = Object.keys(RA().D.dirty || {}).length;
-    const status = state === 'ok' ? (errMsg ? `⚠️ ${esc(errMsg)}` : pend ? `Saving ${pend} change${pend === 1 ? '' : 's'}…` : `✅ Up to date${lastSync ? ` · last synced ${new Date(lastSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`)
+    const status = state === 'ok' ? (errMsg ? `⚠️ Can’t reach the cloud right now — ${pend} change${pend === 1 ? '' : 's'} waiting. (${esc(errMsg)})` : failMsg ? `⚠️ ${esc(failMsg)} — everything else is synced.` : pend ? `Saving ${pend} change${pend === 1 ? '' : 's'}…` : `✅ Up to date${lastSync ? ` · last synced ${new Date(lastSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`)
       : state === 'needpw' ? '🔑 The cloud copy uses a different Remember-All password.'
         : state === 'error' ? `⚠️ ${esc(errMsg)}` : 'Connecting…';
     el.innerHTML = `<h3>☁️ Cloud sync</h3>
-      <p>Signed in as <b>${esc((user && user.email) || '')}</b> <span class="muted small">· cloud project ${esc((cfg && cfg.projectId) || '—')}</span></p><p class="${state === 'error' || state === 'needpw' || errMsg ? 'err' : 'muted'}">${status}</p>
+      <p>Signed in as <b>${esc((user && user.email) || '')}</b> <span class="muted small">· cloud project ${esc((cfg && cfg.projectId) || '—')}</span></p><p class="${state === 'error' || state === 'needpw' || errMsg || failMsg ? 'err' : 'muted'}">${status}</p>
+      ${state === 'ok' ? '<div class="set-row"><button class="btn btn-sm" type="button" id="sNow">🔄 Sync now</button></div>' : ''}
       <div class="set-row">${state === 'needpw' ? '<button class="btn btn-primary" type="button" id="sPwFix">Enter password</button>' : ''}${state === 'error' ? '<button class="btn btn-primary" type="button" id="sRetry">Try again</button>' : ''}
         <button class="btn" type="button" id="sOff">Turn off sync on this device</button></div>
       <p class="muted small">On your other devices: open Remember-All, and on the first screen choose <b>“I already use Remember-All on another device”</b>.</p>`;
     const fx = el.querySelector('#sPwFix'); if (fx) fx.onclick = enterCloudPassword;
+    const sn = el.querySelector('#sNow'); if (sn) sn.onclick = () => { stop(); connect(); RA().toast('Syncing…', 'ok'); };
     const rt = el.querySelector('#sRetry'); if (rt) rt.onclick = () => start();
     el.querySelector('#sOff').onclick = async () => { if (await RA().confirmBox('Turn off sync?', 'This device stops syncing. Your list stays here, and your other devices keep their copies.', 'Turn off')) turnOff(); };
   }
