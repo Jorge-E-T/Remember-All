@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.01';
+  const APP_VERSION = '2026.12.01b';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -96,8 +96,47 @@
   /* =====================================================
      LOCK SCREEN
      ===================================================== */
+  /* ---------- HOW THIS DEVICE OPENS (chosen per device) ----------
+     password: type it every time · bio: fingerprint/face/device PIN (a passkey on this device) · open: no lock.
+     For bio and open, this device keeps the unlock key in its own storage (the key can be used here but never read out),
+     so the device's own screen lock protects the app. */
+  const unlockPref = async () => (await kvGet('unlock').catch(() => null)) || { mode: 'password' };
+  const bioAvailable = async () => { try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (_) { return false; } };
+  async function finishUnlock(k) {
+    KEY = k;
+    const box = await kvGet('data'); loadInto(box ? await open(KEY, box) : {});
+    await loadPhotos();
+    enterApp(false);
+  }
+  async function deviceKey() { const k = await kvGet('devkey').catch(() => null); if (!k) return null; try { await open(k, (await kvGet('meta')).check); return k; } catch (_) { return null; } }
+  async function bioUnlock(silent) {
+    const u = await unlockPref(); if (u.mode !== 'bio' || !u.cred) return false;
+    try {
+      await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id: unb64(u.cred) }], userVerification: 'required', timeout: 60000 } });
+      const k = await deviceKey(); if (!k) { $('#lockErr').textContent = 'Please type your password this once (it was changed).'; return false; }
+      await finishUnlock(k); return true;
+    } catch (e) { if (!silent) $('#lockErr').textContent = e && e.name === 'NotAllowedError' ? 'Fingerprint / face unlock was cancelled — tap 👆 to try again, or type your password.' : 'Fingerprint / face unlock didn’t work: ' + (e.message || e); return false; }
+  }
+  async function setUnlockMode(m) {
+    if (!KEY) return false;
+    if (m === 'password') { await kvDel('devkey').catch(() => {}); await kvSet('unlock', { mode: 'password' }); return true; }
+    if (m === 'open') { await kvSet('devkey', KEY); await kvSet('unlock', { mode: 'open' }); return true; }
+    if (m === 'bio') {
+      if (!(await bioAvailable())) { toast('This device has no fingerprint, face or screen-lock unlock that the browser can use.', 'err'); return false; }
+      try {
+        const cred = await navigator.credentials.create({ publicKey: {
+          challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Remember-All' },
+          user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Remember-All on this device', displayName: 'Remember-All' },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+          authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000, attestation: 'none' } });
+        await kvSet('devkey', KEY); await kvSet('unlock', { mode: 'bio', cred: b64(cred.rawId) }); return true;
+      } catch (e) { toast(e && e.name === 'NotAllowedError' ? 'Fingerprint / face setup was cancelled.' : 'Couldn’t set up fingerprint / face unlock: ' + (e.message || e), 'err'); return false; }
+    }
+    return false;
+  }
+
   let mode = 'unlock';
-  async function showLock() {
+  async function showLock(manual) {
     if (window.Sync) Sync.stop();
     KEY = null; loadInto({});
     $('#app').classList.add('hidden'); $('#lock').classList.remove('hidden'); closeModal(null);
@@ -112,6 +151,11 @@
       ? 'Write the password down — it can’t be recovered.' + (window.Sync && Sync.available() ? '<br><button type="button" class="btn btn-block lock-join" id="btnJoin">☁️ I already use Remember-All on another device</button>' : '')
       : '<button type="button" class="linklike" id="btnForgot">Forgot password?</button>';
     Orb.mount($('#lockOrb'), 150, 'calm');
+    // quick unlock on this device
+    const u = mode === 'unlock' ? await unlockPref() : { mode: 'password' };
+    const bioBtn = $('#bioBtn'); if (bioBtn) bioBtn.classList.toggle('hidden', u.mode !== 'bio');
+    if (u.mode === 'open' && !manual) { const k = await deviceKey(); if (k) { await finishUnlock(k); return; } }
+    if (u.mode === 'bio') { $('#lockMsg').textContent = 'Unlock with your fingerprint or face — or type your password.'; setTimeout(() => bioUnlock(true), 250); return; }
     setTimeout(() => $('#lockPass').focus(), 50);
   }
   $('#lockForm').addEventListener('submit', async (e) => {
@@ -131,15 +175,15 @@
     }
     btn.disabled = true; btn.textContent = 'Opening…';
     try {
-      const k = await tryMeta(pw, await kvGet('meta')); KEY = k;
-      const box = await kvGet('data'); loadInto(box ? await open(KEY, box) : {});
-      await loadPhotos();
-      enterApp(false);
+      const k = await tryMeta(pw, await kvGet('meta'));
+      const u = await unlockPref(); if (u.mode !== 'password') await kvSet('devkey', k); // keep quick unlock working after a password change
+      await finishUnlock(k);
     } catch (_) { $('#lockErr').textContent = 'Wrong password. Try again.'; $('#lockPass').select(); }
     btn.disabled = false; btn.textContent = 'Unlock';
   });
   document.addEventListener('click', async (e) => {
     if (e.target.closest('#btnJoin')) { Sync.joinFlow(); return; }
+    if (e.target.closest('#bioBtn')) { $('#lockErr').textContent = ''; bioUnlock(false); return; }
     if (!e.target.closest('#btnForgot')) return;
     const body = `<p>Without the password nothing can be opened — not even by the developer.</p>
       <p>You can <b>erase everything on this device</b> and start fresh. If you use cloud sync, choose <b>“I already use Remember-All on another device”</b> afterwards and type the password you use there. Otherwise use <b>Settings → Restore</b> with a backup file.</p>
@@ -156,6 +200,7 @@
   async function savePhoto(rec) { D.photos[rec.id] = rec; if (KEY) await kvSet('ph:' + rec.id, await seal(KEY, rec)); }
   async function resealPhotos() { for (const p of Object.values(D.photos)) await kvSet('ph:' + p.id, await seal(KEY, p)); }
   function enterApp(first) {
+    unlockPref().then((u) => { stayOpen = u.mode === 'open'; $('#btnLock').classList.toggle('hidden', stayOpen); });
     $('#lock').classList.add('hidden'); $('#app').classList.remove('hidden');
     lastAct = Date.now();
     let v = 'home'; try { v = sessionStorage.getItem('ra.view') || 'home'; } catch (_) { /* ignore */ }
@@ -180,7 +225,8 @@
   // auto-lock after inactivity
   let lastAct = Date.now();
   ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((ev) => addEventListener(ev, () => { lastAct = Date.now(); }, { passive: true }));
-  setInterval(() => { const m = +D.prefs.autoLock || 0; if (KEY && m && Date.now() - lastAct > m * 60000) { showLock(); toast('Locked after inactivity'); } }, 20000);
+  let stayOpen = false;
+  setInterval(() => { const m = +D.prefs.autoLock || 0; if (KEY && m && !stayOpen && Date.now() - lastAct > m * 60000) { showLock(); toast('Locked after inactivity'); } }, 20000);
 
   /* =====================================================
      DATA
@@ -1267,7 +1313,10 @@
         <div class="set-row"><button class="btn btn-primary" type="button" id="btnBackup">⬇ Download backup</button><button class="btn" type="button" id="btnRestore">⬆ Restore from backup</button></div></div>
       <div class="card set-card"><h3>🔒 Security</h3>
         <p class="muted">Everything is encrypted with your Remember-All password — on this device and in the cloud. A forgotten password can’t be recovered, so keep it written down somewhere safe.</p>
-        <label class="field" style="max-width:280px"><span>Lock automatically after</span><select id="setAutoLock">${[[0, 'Never'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].map(([v, l]) => `<option value="${v}"${+D.prefs.autoLock === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <h4>🔓 Opening the app on this device</h4>
+        <div class="seg unlock-seg" id="unlockSeg"><button type="button" data-unlock="password">🔑 Password every time</button><button type="button" data-unlock="bio">👆 Fingerprint / face</button><button type="button" data-unlock="open">🔓 Stay open</button></div>
+        <p class="muted small" id="unlockNote"></p>
+        <label class="field" style="max-width:280px" id="autoLockField"><span>Lock automatically after</span><select id="setAutoLock">${[[0, 'Never'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].map(([v, l]) => `<option value="${v}"${+D.prefs.autoLock === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <div class="set-row"><button class="btn" type="button" id="btnChangePw">Change password</button><button class="btn" type="button" data-lock>🔒 Lock now</button></div></div>
       <div class="card set-card"><h3>📲 Put it on your home screen</h3>
         <p><b>iPhone:</b> open this page in Safari → Share button → <b>Add to Home Screen</b>.<br><b>Android:</b> open it in Chrome → ⋮ menu → <b>Install app</b> (or Add to Home screen).<br><b>PC:</b> in Chrome or Edge, click the install icon at the right end of the address bar.</p></div>
@@ -1276,6 +1325,7 @@
     if (window.Sync) Sync.renderCard($('#syncCard')); else $('#syncCard').remove();
     if (window.GCal) GCal.renderCard($('#gcalCard')); else $('#gcalCard').remove();
     $('#setLang').onchange = (e) => { try { localStorage.setItem('ra.voiceLang', e.target.value); } catch (_) { /* ignore */ } toast('Saved', 'ok'); };
+    paintUnlock();
     $('#setAutoLock').onchange = (e) => { D.prefs.autoLock = +e.target.value; persist(); toast('Saved', 'ok'); };
     $('#btnBackup').onclick = backup;
     $('#btnRestore').onclick = restore;
@@ -1284,6 +1334,18 @@
       if (!(await confirmBox('Erase everything?', `${D.todos.length} reminders and ${D.pays.length} payments will be deleted${window.Sync && Sync.isOn() ? ' from every synced device' : ''}. Download a backup first if you might want them back.`, 'Erase', true))) return;
       dropIds([...D.todos, ...D.pays].map((r) => r.id)); toast('Everything erased', 'ok');
     };
+  }
+  const UNLOCK_NOTES = {
+    password: 'You type your Remember-All password each time you open the app. Safest.',
+    bio: 'Your fingerprint, face or this device’s own PIN opens the app. Your password still works if that fails.',
+    open: 'No lock on this device: it opens straight to Home. Anyone who can unlock this phone or computer can open Remember-All — use it only on a device with its own screen lock.'
+  };
+  async function paintUnlock() {
+    const seg = $('#unlockSeg'); if (!seg) return;
+    const u = await unlockPref(), bio = await bioAvailable();
+    $$('[data-unlock]', seg).forEach((b) => { b.classList.toggle('on', b.dataset.unlock === u.mode); if (b.dataset.unlock === 'bio') { b.disabled = !bio; b.title = bio ? '' : 'This device has no fingerprint/face unlock the browser can use'; } });
+    $('#unlockNote').textContent = UNLOCK_NOTES[u.mode] + (bio ? '' : ' (Fingerprint / face isn’t available on this device or browser.)') + ' Each device chooses its own.';
+    const al = $('#autoLockField'); if (al) al.classList.toggle('hidden', u.mode === 'open');
   }
   function backup() {
     const data = { app: 'Remember-All', version: 1, appVersion: APP_VERSION, exported: new Date().toISOString(), todos: D.todos, pays: D.pays };
@@ -1329,6 +1391,7 @@
         try { await tryMeta(o, await kvGet('meta')); } catch (_) { e.textContent = 'The current password is wrong.'; return false; }
         const m = await makeMeta(n); await saving;
         KEY = m.key; await persistNow(); await kvSet('meta', m.meta); await resealPhotos();
+        if ((await unlockPref()).mode !== 'password') await kvSet('devkey', KEY);
         if (synced) await Sync.passwordChanged(m.meta);
         return true;
       } }] });
@@ -1356,7 +1419,7 @@
     key: () => KEY, setCfg, endOf, addDays, today, showTitle, money, uid, upsert, dropIds,
     setGcache(o) { D.gcache = { ...o, id: 'gcache', updatedAt: Math.max(Date.now(), ((D.gcache || {}).updatedAt || 0) + 1) }; D.dirty.gcache = 1; persist(); refresh(); if (window.Sync) Sync.kick(); },
     // the cloud copy uses another password/salt: re-lock this device's data with that key
-    async adoptMeta(key, meta) { await saving; KEY = key; await kvSet('meta', meta); await persistNow(); await resealPhotos(); },
+    async adoptMeta(key, meta) { await saving; KEY = key; await kvSet('meta', meta); await persistNow(); await resealPhotos(); if ((await unlockPref()).mode !== 'password') await kvSet('devkey', KEY); },
     // a new device that joins from the cloud
     async startFromCloud(key, meta) { KEY = key; loadInto({}); await kvSet('meta', meta); await persistNow(); enterApp(false); },
     // put a record that came from the cloud into the lists (rec = null: deleted)
@@ -1382,7 +1445,7 @@
      ===================================================== */
   document.addEventListener('DOMContentLoaded', () => {
     $$('.tab').forEach((t) => (t.onclick = () => show(t.dataset.view)));
-    $('#btnLock').onclick = () => showLock();
+    $('#btnLock').onclick = () => showLock(true);
     $('#syncPill').onclick = () => show('settings');
     $('#btnTheme').onclick = () => {
       const dark = (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) !== 'dark';
@@ -1423,6 +1486,15 @@
         confirmBox('Delete this holiday?', `“${esc(h.name)}” is removed from your calendars.`, 'Delete', true).then((ok) => { if (!ok) return; setCfg({ holCustom: (c.holCustom || []).filter((x) => x.k !== k) }); holSig = ''; startFx(); refresh(); toast('Holiday deleted', 'ok'); }); return; }
       if ((b = t.closest('[data-cat-pick]'))) { ui.pCat = b.dataset.catPick; saveUi(); refresh(); return; }
       if (t.closest('#btnSearch')) { searchDialog(); return; }
+      if ((b = t.closest('[data-unlock]'))) {
+        const m = b.dataset.unlock;
+        (async () => {
+          if (m === 'open' && !(await confirmBox('Stay open on this device?', 'Remember-All will open without a password on <b>this device only</b>. Anyone who can unlock this phone or computer will be able to see your reminders and payments. Your other devices aren’t affected.', 'Stay open'))) return;
+          if (await setUnlockMode(m)) { stayOpen = m === 'open'; $('#btnLock').classList.toggle('hidden', stayOpen); toast(m === 'password' ? 'Password every time ✓' : m === 'bio' ? 'Fingerprint / face unlock is on ✓' : 'This device stays open ✓', 'ok'); }
+          paintUnlock();
+        })();
+        return;
+      }
       if ((b = t.closest('[data-snd]'))) { try { localStorage.setItem('ra.sound', b.dataset.snd); } catch (_) { /* ignore */ } $$('[data-snd]').forEach((x) => x.classList.toggle('on', x === b)); if (window.Sound && b.dataset.snd !== 'off') { Sound.shake(); setTimeout(Sound.whoosh, 650); } return; }
       if ((b = t.closest('[data-zoom]'))) { try { localStorage.setItem('ra.zoom', b.dataset.zoom); } catch (_) { /* ignore */ } applyZoom(); const h = $('#view-home'); if (h) delete h.dataset.sig; refresh(); return; }
       if ((b = t.closest('[data-cat-del]'))) { const L = [...cats()]; const name = L[+b.dataset.catDel]; confirmBox('Remove category?', `“${esc(name)}” is removed from the list. Reminders and payments that use it keep their label.`, 'Remove').then((ok) => { if (ok) { L.splice(+b.dataset.catDel, 1); setCfg({ cats: L }); renderSettings(); } }); return; }
@@ -1435,7 +1507,7 @@
       if ((b = t.closest('[data-cal-add]'))) { if (b.dataset.calAdd === 'pay') payDialog(null, 'out', undefined, ui.calSel); else todoDialog(null, { due: ui.calSel }); return; }
       if ((b = t.closest('[data-go]'))) { show(b.dataset.go); return; }
       if (t.closest('[data-csv]')) { csv(); return; }
-      if (t.closest('[data-lock]')) { showLock(); return; }
+      if (t.closest('[data-lock]')) { showLock(true); return; }
       if ((b = t.closest('[data-shake]'))) {
         b.classList.remove('shake', 'flare'); void b.offsetWidth; b.classList.add('shake', 'flare');
         const o = Orb.mount(b, ballSize(), 'hot'); setTimeout(() => { o.mood = mood(); }, 1600);

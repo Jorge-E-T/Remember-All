@@ -5,7 +5,6 @@
    • Joy.start(bar, { season, holiday }) → snow / petals /
      sparkles / leaves and holiday decorations floating in the
      top bar. Turned off by "reduce motion" and in Settings.
-   (Built from the same holiday code as Thriftaholics.)
    ========================================================= */
 (function (global) {
   'use strict';
