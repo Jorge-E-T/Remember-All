@@ -483,3 +483,32 @@ details.more[open] summary { margin-bottom: 8px; }
 .mstat { border: 1px solid #ccc; background: transparent; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; color: inherit; }
 .mstat.open { color: #b5651d; border-color: #e2b07a; }
 .mstat.applied { color: #2e7d4f; border-color: #8cc7a3; }
+
+/* ---- notes ---- */
+.nsec > summary, .ngrp > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.nsec > summary::-webkit-details-marker, .ngrp > summary::-webkit-details-marker { display: none; }
+.nsec > summary h3 { margin: 0; flex: 1; }
+.nsec > summary h3::before, .ngrp > summary b::before { content: '▾ '; opacity: .6; }
+.nsec:not([open]) > summary h3::before, .ngrp:not([open]) > summary b::before { content: '▸ '; }
+.ngrp { margin: 10px 0 0; padding: 8px 10px; border-radius: 12px; background: rgba(140, 20, 30, .04); }
+.ngrp > summary .nadd { margin-left: auto; }
+.bullets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0 4px; }
+.bullet { border: 1px solid #d9b8b8; background: transparent; color: inherit; border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.bullet.on { background: var(--accent, #8b1a24); border-color: var(--accent, #8b1a24); color: #fff; }
+.bullet i { font-style: normal; opacity: .75; margin-left: 2px; }
+.bullet.add { padding: 5px 10px; }
+.nrow .main { cursor: pointer; }
+.nrow .nfs { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 2px 0; }
+.nrow .nf i { font-style: normal; opacity: .65; font-size: 12px; }
+.nrow .ntext { white-space: normal; margin: 2px 0; }
+.nrow.done .ntext, .nrow.done .nfs { text-decoration: line-through; opacity: .65; }
+.nrow .check { flex: none; }
+.nrow.pinned { box-shadow: inset 3px 0 0 #d4a017; }
+.frow { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.frow input { flex: 1; min-width: 0; }
+.frow.inline input { width: 170px; flex: none; }
+h4.nh { margin: 14px 0 4px; }
+
+.frow input { flex: 1 1 auto; width: auto; }
+.frow select { flex: 0 0 150px; width: 150px; }
+.frow .ic, .frow .btn { flex: none; }
