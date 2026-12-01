@@ -1,7 +1,7 @@
 /* Offline copy of Remember-All.
    When online, every file is fetched fresh from the website (so uploads to GitHub take effect at once);
    the saved copy is only used when there is no internet (or the network is very slow). */
-const CACHE = 'remember-all-v17';
+const CACHE = 'remember-all-v18';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './css/styles.css', './js/orb.js', './js/sound.js', './js/sync.js', './js/voice.js', './js/joy.js', './js/gcal.js', './js/app.js', './firebase-config.js',
   './lib/firebase/firebase-app-compat.js', './lib/firebase/firebase-auth-compat.js', './lib/firebase/firebase-firestore-compat.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
