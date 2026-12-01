@@ -439,3 +439,8 @@ details.more[open] summary { margin-bottom: 8px; }
 @media (max-width: 640px) { .show-grid { grid-template-columns: minmax(0, 1fr); } }
 #view-pay .ph-mini, #calDay .ph-mini { width: 110px; height: 64px; border-radius: 8px; }
 @media (max-width: 640px) { #view-pay .ph-mini, #calDay .ph-mini { width: 74px; height: 46px; } }
+
+/* the ball: no grey tap box, no focus frame, no text-selection box when tapped */
+.ball, .top-orb, canvas.rmb-orb { -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; outline: none; }
+.ball { border-radius: 50%; }
+.ball:focus:not(:focus-visible) { outline: none; }
