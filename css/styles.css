@@ -455,3 +455,9 @@ details.more[open] summary { margin-bottom: 8px; }
 :root[data-theme="dark"] .g-head { color: #9cc0ff; }
 .gcal-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
 .gcal-list .tog { gap: 8px; }
+
+.bio-btn { margin-bottom: 10px; background: #fff; color: #7d1420; border-color: #fff; font-size: 16px; padding: 12px; }
+.bio-btn:hover { background: #ffe9e6; }
+.unlock-seg { margin-bottom: 4px; }
+.unlock-seg button[disabled] { opacity: .45; cursor: not-allowed; }
+@media (max-width: 640px) { .unlock-seg { display: flex; width: 100%; } .unlock-seg button { flex: 1; padding: 8px 4px; font-size: 12.5px; } }
