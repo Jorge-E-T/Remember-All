@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.01g';
+  const APP_VERSION = '2026.12.01h';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -87,11 +87,12 @@
 
   let KEY = null;
   // gone = ids deleted (with when), dirty = ids changed here that the cloud hasn't got yet
-  const D = { todos: [], pays: [], gone: {}, dirty: {}, cfg: null, gcache: null, trash: [], photos: {}, prefs: { autoLock: 15 } };
+  const D = { todos: [], pays: [], notes: [], gone: {}, dirty: {}, cfg: null, gcache: null, trash: [], photos: {}, prefs: { autoLock: 15 } };
   let saving = Promise.resolve();
   const persistNow = () => { if (!KEY) return saving; const { photos, ...rest } = D, snap = clone(rest), k = KEY; saving = saving.then(async () => kvSet('data', await seal(k, snap))).catch((e) => toast('Could not save: ' + e.message, 'err')); return saving; };
   const persist = debounce(persistNow, 200);
-  function loadInto(d) { D.todos = d.todos || []; D.pays = d.pays || []; D.gone = d.gone || {}; D.dirty = d.dirty || {}; D.cfg = d.cfg || null; D.gcache = d.gcache || null; D.trash = d.trash || []; D.photos = {}; D.prefs = { autoLock: 15, ...(d.prefs || {}) }; }
+  const LISTS = ['todos', 'pays', 'notes'], KIND = { todos: 'todo', pays: 'pay', notes: 'note' }, NOTE_T = ['sec', 'grp', 'note'];
+  function loadInto(d) { D.todos = (d.todos || []).filter((r) => !NOTE_T.includes(r.t)); D.notes = [...(d.notes || []), ...(d.todos || []).filter((r) => NOTE_T.includes(r.t))]; D.pays = d.pays || []; D.gone = d.gone || {}; D.dirty = d.dirty || {}; D.cfg = d.cfg || null; D.gcache = d.gcache || null; D.trash = d.trash || []; D.photos = {}; D.prefs = { autoLock: 15, ...(d.prefs || {}) }; }
 
   /* =====================================================
      LOCK SCREEN
@@ -248,7 +249,7 @@
   const SNAP_KEEP = 25;
   async function takeSnapshot(reason) {
     if (!KEY) return;
-    const at = Date.now(), body = { at, reason, todos: D.todos, pays: D.pays, trash: D.trash, cfg: D.cfg };
+    const at = Date.now(), body = { at, reason, todos: D.todos, pays: D.pays, notes: D.notes, trash: D.trash, cfg: D.cfg };
     try {
       await kvSet('snap:' + at, { at, reason, n: [D.todos.length, D.pays.length], box: await seal(KEY, body) });
       const keys = (await kvKeys('snap:')).sort(); // oldest first
@@ -269,12 +270,13 @@
   async function restoreSnapshot(key, how) {
     const snap = await readSnapshot(key);
     await takeSnapshot('before restoring a snapshot');
-    const now = Date.now(), inSnap = new Set([...snap.todos, ...snap.pays].map((r) => r.id));
+    snap.notes = snap.notes || [];
+    const now = Date.now(), inSnap = new Set([...snap.todos, ...snap.pays, ...snap.notes].map((r) => r.id));
     undoing = true; // one undo step is the snapshot taken just before
     try {
-      if (how === 'replace') toTrash([...D.todos, ...D.pays].filter((r) => !inSnap.has(r.id)).map((r) => r.id));
+      if (how === 'replace') toTrash([...D.todos, ...D.pays, ...D.notes].filter((r) => !inSnap.has(r.id)).map((r) => r.id));
       let n = 0;
-      [['todos', snap.todos], ['pays', snap.pays]].forEach(([k, arr]) => arr.forEach((r) => {
+      [['todos', snap.todos], ['pays', snap.pays], ['notes', snap.notes]].forEach(([k, arr]) => arr.forEach((r) => {
         const cur = D[k].find((x) => x.id === r.id);
         if (how === 'replace' || !cur) { if (!cur || JSON.stringify({ ...cur, updatedAt: 0 }) !== JSON.stringify({ ...r, updatedAt: 0 })) { upsert(k, { ...clone(r), updatedAt: now }); n++; } }
       }));
@@ -286,7 +288,7 @@
   /* ---------- UNDO: every change can be taken back (↩ in the top bar, or Ctrl+Z) ---------- */
   const UNDO = []; let undoing = false, undoGroup = null;
   function whereIs(id) {
-    for (const k of ['todos', 'pays']) { const r = D[k].find((x) => x.id === id); if (r) return { where: k, rec: clone(r) }; }
+    for (const k of LISTS) { const r = D[k].find((x) => x.id === id); if (r) return { where: k, rec: clone(r) }; }
     const t = D.trash.find((x) => x.id === id); if (t) return { where: 'trash', entry: clone(t) };
     return { where: null };
   }
@@ -296,7 +298,7 @@
     if (!undoGroup.items.has(id)) undoGroup.items.set(id, whereIs(id));
     paintUndo();
   }
-  const titleOfPrev = (p) => { const r = p.rec || (p.entry && p.entry.rec); return r ? (r.title || (r.party ? (r.dir === 'in' ? 'from ' : 'to ') + r.party : 'item')) : 'item'; };
+  const titleOfPrev = (p) => { const r = p.rec || (p.entry && p.entry.rec); return r ? (r.title || r.name || (r.party ? (r.dir === 'in' ? 'from ' : 'to ') + r.party : r.t === 'note' ? noteHead(r) : 'item')) : 'item'; };
   function undoLabel(g) {
     if (!g) return '';
     const n = g.items.size, first = [...g.items.values()][0], what = n > 1 ? `${n} items` : `“${titleOfPrev(first)}”`;
@@ -308,7 +310,7 @@
     undoing = true;
     try {
       [...g.items.entries()].reverse().forEach(([id, prev]) => {
-        if (prev.where === 'todos' || prev.where === 'pays') upsert(prev.where, clone(prev.rec));
+        if (LISTS.includes(prev.where)) upsert(prev.where, clone(prev.rec));
         else if (prev.where === 'trash') toTrash([id], prev.entry.deletedAt);
         else toTrash([id]); // it was new: undoing the add puts it in Recently deleted
       });
@@ -328,7 +330,7 @@
     const now = Date.now();
     ids.forEach((id) => {
       noteUndo(id, 'delete');
-      for (const k of ['todos', 'pays']) {
+      for (const k of LISTS) {
         const i = D[k].findIndex((x) => x.id === id); if (i < 0) continue;
         const rec = D[k][i]; D[k].splice(i, 1);
         D.trash = D.trash.filter((t) => t.id !== id);
@@ -704,7 +706,7 @@
     if (!KEY) return;
     const keepY = scrollY;
     rollSpecials(); autoPurge(); holConfigure(); applyLayout(); paintPill(); paintUndo();
-    if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'memo') renderMemos(); else if (v === 'settings') renderSettings();
+    if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'memo') renderMemos(); else if (v === 'notes') renderNotes(); else if (v === 'settings') renderSettings();
     Orb.mount($('#topOrb'), 50, mood());
     decorateCards();
     if ($('#rmbList')) paintRemember();
@@ -811,8 +813,8 @@
   }
 
   /* ---------- LAYOUT (your own tab order, Home sections, colors) ---------- */
-  const TABDEF = { todo: ['✅', 'To do'], cal: ['📅', 'Calendar'], pay: ['💵', 'Payments'], memo: ['📄', 'Credit memos'], settings: ['⚙️', 'Settings'] };
-  const HOMEDEF = { hero: ['🔮', 'Glass ball & summary', 'full'], mini: ['📅', 'Mini calendar', 'half'], due: ['✅', 'Coming up', 'half'], pays: ['💵', 'Recent payments', 'half'], month: ['📊', 'This month’s money', 'half'], events: ['🎉', 'Holidays & birthdays', 'half'] };
+  const TABDEF = { todo: ['✅', 'To do'], cal: ['📅', 'Calendar'], pay: ['💵', 'Payments'], memo: ['📄', 'Credit memos'], notes: ['📝', 'Notes'], settings: ['⚙️', 'Settings'] };
+  const HOMEDEF = { hero: ['🔮', 'Glass ball & summary', 'full'], mini: ['📅', 'Mini calendar', 'half'], due: ['✅', 'Coming up', 'half'], pays: ['💵', 'Recent payments', 'half'], month: ['📊', 'This month’s money', 'half'], events: ['🎉', 'Holidays & birthdays', 'half'], notes: ['📝', 'Notes (pinned)', 'half'] };
   const ACCENTS = {
     crimson: ['Crimson', '#7d1420', '#9b1c1c', '#c2413b', '#ff7a6b', '#2a0d12', '#4a121a'],
     plum: ['Plum', '#5b1a4a', '#7a2463', '#a8408c', '#e58ccc', '#230b1d', '#3d1233'],
@@ -821,10 +823,11 @@
     amber: ['Amber', '#8a4b00', '#a86000', '#d4891f', '#ffc46b', '#2a1a05', '#4d300a'],
     slate: ['Slate', '#2f3a4a', '#445266', '#64748b', '#aebbd0', '#11161d', '#252e3b']
   };
-  const DEF_LAYOUT = { tabs: ['todo', 'cal', 'pay', 'memo', 'settings'], hidden: [], home: ['hero', 'mini', 'due', 'events', 'pays', 'month'], homeHidden: ['month'], accent: 'crimson', ball: 'm', week: 0, homeWide: ['hero'] };
+  const DEF_LAYOUT = { tabs: ['todo', 'cal', 'pay', 'memo', 'notes', 'settings'], hidden: [], home: ['hero', 'mini', 'due', 'events', 'pays', 'month'], homeHidden: ['month'], accent: 'crimson', ball: 'm', week: 0, homeWide: ['hero'] };
   function layout() {
     const L = { ...DEF_LAYOUT, ...((D.cfg && D.cfg.layout) || {}) };
     const fill = (arr, def) => [...(arr || []).filter((k) => def[k]), ...Object.keys(def).filter((k) => !(arr || []).includes(k))];
+    if (L.tabs && !L.tabs.includes('notes')) { const i = L.tabs.indexOf('memo') >= 0 ? L.tabs.indexOf('memo') : L.tabs.indexOf('pay'); L.tabs = [...L.tabs]; L.tabs.splice(i < 0 ? L.tabs.length : i + 1, 0, 'notes'); }
     if (L.tabs && !L.tabs.includes('memo')) { const i = L.tabs.indexOf('pay'); L.tabs = [...L.tabs]; L.tabs.splice(i < 0 ? L.tabs.length : i + 1, 0, 'memo'); }
     L.tabs = fill(L.tabs, TABDEF); L.home = fill(L.home, HOMEDEF);
     L.hidden = (L.hidden || []).filter((k) => k !== 'settings'); L.homeHidden = L.homeHidden || [];
@@ -895,6 +898,7 @@
       };
       $('#home-pays').innerHTML = `<div class="card-head"><h3>💵 Recent payments</h3>${L.hidden.includes('pay') ? '' : '<button type="button" class="linklike small" data-go="pay">See all</button>'}</div>${pScopes.map(payList).join('')}`;
     }
+    if ($('#home-notes')) $('#home-notes').innerHTML = homeNotes();
     if ($('#home-events')) {
       const C = showCfg(), evAll = eventsSoon(+C.evDays || 60);
       $('#home-events').innerHTML = `<div class="card-head"><h3>🎉 Holidays & birthdays</h3><button type="button" class="linklike small" data-new-bday="birthday">＋ Birthday</button></div>
@@ -1082,6 +1086,188 @@
     if (window.Voice) Voice.attach(box);
     restoreFocus(box, keep);
   }
+  /* =====================================================
+     NOTES: titles (sections) → bullet buttons (groups) → notes with your own fields. Never on the calendar.
+     records in D.notes: {t:'sec', name, groupLabel, fields:[{k,label,type}]} · {t:'grp', sec, name} · {t:'note', sec, grp, text, vals, pin, resolved}
+     ===================================================== */
+  const FTYPES = { text: 'Text', amount: 'Amount ($)', number: 'Number', date: 'Date' };
+  const FIELD_PRESETS = [['Amount', 'amount'], ['Invoice #', 'text'], ['Order #', 'text'], ['Date', 'date'], ['Qty', 'number'], ['Item', 'text']];
+  const abc = (a, b) => String(a || '').localeCompare(String(b || ''), undefined, { sensitivity: 'base', numeric: true });
+  const one = (w) => (/ies$/i.test(w) ? w.replace(/ies$/i, 'y') : /(ss|us)$/i.test(w) ? w : w.replace(/s$/i, ''));
+  const nSecs = () => D.notes.filter((r) => r.t === 'sec').sort((a, b) => abc(a.name, b.name));
+  const nGrps = (sec) => D.notes.filter((r) => r.t === 'grp' && r.sec === sec).sort((a, b) => abc(a.name, b.name));
+  const nItems = (sec, grp) => D.notes.filter((r) => r.t === 'note' && r.sec === sec && (grp === undefined || (r.grp || '') === grp));
+  const nById = (id) => D.notes.find((r) => r.id === id);
+  const fieldVal = (f, v) => v === undefined || v === '' ? '' : f.type === 'amount' ? money(v) : f.type === 'date' ? fmtDate(v, true) : String(v);
+  function noteHead(n) {
+    const sec = nById(n.sec), fs = (sec && sec.fields) || [];
+    const first = (n.text || '').split('\n')[0].trim();
+    return first || fs.map((f) => fieldVal(f, (n.vals || {})[f.k])).filter(Boolean).join(' · ') || 'Note';
+  }
+  const noteSort = (a, b) => (a.resolved ? 1 : 0) - (b.resolved ? 1 : 0) || (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0);
+  const nClosed = () => (ui.nClosed ||= {});
+  function noteRow(n, showWhere) {
+    const sec = nById(n.sec), fs = (sec && sec.fields) || [], g = n.grp && nById(n.grp);
+    const vals = fs.map((f) => { const v = fieldVal(f, (n.vals || {})[f.k]); return v ? `<span class="nf"><i>${esc(f.label)}</i> ${esc(v)}</span>` : ''; }).join('');
+    return `<div class="row nrow${n.resolved ? ' done' : ''}${n.pin ? ' pinned' : ''}">
+      <button type="button" class="check" data-nres="${esc(n.id)}" title="${n.resolved ? 'Mark as not resolved' : 'Mark resolved'}" aria-label="Resolved">${n.resolved ? '✓' : ''}</button>
+      <div class="main" data-nedit="${esc(n.id)}">${showWhere ? `<span class="meta">${esc(sec ? sec.name : '')}${g ? ' › ' + esc(g.name) : ''}</span>` : ''}${vals ? `<div class="nfs">${vals}</div>` : ''}${n.text ? `<div class="ntext">${esc(n.text).replace(/\n/g, '<br>')}</div>` : ''}${!vals && !n.text ? '<span class="muted">(empty note)</span>' : ''}
+        <span class="meta">Added ${esc(fmtDate(toISO(new Date(n.createdAt || Date.now())), true))}${n.updatedAt && n.createdAt && n.updatedAt - n.createdAt > 60000 ? ' · edited ' + esc(fmtDate(toISO(new Date(n.updatedAt)), true)) : ''}</span></div>
+      <button type="button" class="ic star${n.pin ? ' on' : ''}" data-npin="${esc(n.id)}" title="${n.pin ? 'Unpin from Home' : 'Pin to Home'}" aria-label="Pin">${n.pin ? '★' : '☆'}</button>
+      <button type="button" class="ic x" data-ndel="${esc(n.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
+  }
+  function grpTotals(sec, items) {
+    return (sec.fields || []).filter((f) => f.type === 'amount').map((f) => { const t = round2(items.filter((n) => !n.resolved).reduce((s, n) => s + (+((n.vals || {})[f.k]) || 0), 0)); return t ? `${esc(f.label)} ${money(t)}` : ''; }).filter(Boolean).join(' · ');
+  }
+  function renderNotes() {
+    const box = $('#view-notes'); if (!box) return;
+    const a0 = document.activeElement, keep = a0 && box.contains(a0) && a0.matches('[data-nq]') ? { v: a0.value, p: a0.selectionStart } : null;
+    const q = (ui.nq || '').trim().toLowerCase(), C = nClosed();
+    const match = (n) => { if (!q) return true; const sec = nById(n.sec), g = n.grp && nById(n.grp); return [n.text, sec && sec.name, g && g.name, ...Object.values(n.vals || {})].join(' ').toLowerCase().includes(q); };
+    const secs = nSecs();
+    const secHtml = secs.map((sec) => {
+      const grps = nGrps(sec.id), all = nItems(sec.id).filter(match).filter((n) => ui.nResolved !== false || !n.resolved);
+      if (q && !all.length && !sec.name.toLowerCase().includes(q)) return '';
+      const pick = ui.nPick && ui.nPick[sec.id];
+      const lbl = sec.groupLabel || 'Buttons';
+      const pills = `<div class="bullets"><span class="muted small">${esc(lbl)}:</span><button type="button" class="bullet${!pick ? ' on' : ''}" data-npick="${esc(sec.id)}" data-v="">All</button>${grps.map((g) => { const c = nItems(sec.id, g.id).filter((n) => !n.resolved).length; return `<button type="button" class="bullet${pick === g.id ? ' on' : ''}" data-npick="${esc(sec.id)}" data-v="${esc(g.id)}">${esc(g.name)}${c ? ` <i>${c}</i>` : ''}</button>`; }).join('')}<button type="button" class="bullet add" data-ngrp-add="${esc(sec.id)}" title="Add a ${esc(one(lbl).toLowerCase())}">＋</button></div>`;
+      const blocks = [...grps.map((g) => [g.id, g.name]), ['', `(No ${one(lbl).toLowerCase()})`]]
+        .filter(([gid]) => !pick || pick === gid)
+        .map(([gid, name]) => {
+          const items = all.filter((n) => (n.grp || '') === gid).sort(noteSort);
+          if (!items.length && (gid === '' || q)) return '';
+          const tot = grpTotals(sec, items), open = !C['g:' + sec.id + ':' + gid];
+          return `<details class="ngrp" data-ncol="g:${esc(sec.id)}:${esc(gid)}" ${open ? 'open' : ''}><summary><b>${esc(name)}</b> <i class="pill">${items.length}</i>${tot ? ` <span class="muted small">· ${tot}</span>` : ''}<button type="button" class="linklike small nadd" data-nnew="${esc(sec.id)}" data-grp="${esc(gid)}">＋ Note</button></summary>
+            ${items.length ? items.map((n) => noteRow(n)).join('') : '<p class="muted small">No notes yet.</p>'}</details>`;
+        }).join('');
+      const nOpen = nItems(sec.id).filter((n) => !n.resolved).length;
+      return `<details class="card nsec" data-ncol="s:${esc(sec.id)}" ${C['s:' + sec.id] ? '' : 'open'}><summary><h3>📂 ${esc(sec.name)} <i class="pill">${nOpen}</i></h3>
+          <span class="set-row"><button type="button" class="btn btn-sm btn-primary" data-nnew="${esc(sec.id)}" data-grp="${esc(pick || '')}">＋ Note</button><button type="button" class="btn btn-sm" data-nsec-edit="${esc(sec.id)}">✏️ Edit</button></span></summary>
+        ${pills}${blocks || '<p class="muted">Nothing here yet — tap ＋ Note.</p>'}</details>`;
+    }).join('');
+    box.innerHTML = `<div class="card" id="notesTop"><div class="tools"><p class="muted small" style="margin:0 0 8px">Things to remember that aren’t on a date — they never show on the calendar. Titles and ${'buttons'} are listed A→Z.</p>
+      <div class="addrow"><button class="btn btn-primary" type="button" data-nsec-new>＋ New title</button>${secs.length ? '<button class="btn" type="button" data-nnew="">＋ Note</button>' : ''}
+        <input type="search" data-mic placeholder="Search notes" value="${esc(ui.nq || '')}" data-nq aria-label="Search notes"></div>
+      <div class="filters"><label class="tog"><input type="checkbox" data-nres-show ${ui.nResolved !== false ? 'checked' : ''}> Show resolved</label>
+        ${secs.length > 1 ? '<button type="button" class="linklike small" data-ncol-all="1">Collapse all</button><button type="button" class="linklike small" data-ncol-all="0">Open all</button>' : ''}
+        ${D.trash.some((t) => t.list === 'notes') ? '<button type="button" class="linklike small" data-go-trash>🗑 Recently deleted</button>' : ''}</div></div></div>
+      ${secHtml || (secs.length ? '<div class="card"><p class="muted">No notes match.</p></div>' : `<div class="card"><div class="empty">📝 No notes yet.<br><small>Start with a title — for example <b>Discrepancies</b>, with buttons for each company and fields like Amount, Invoice # and Order #.</small><br><br><button type="button" class="btn btn-primary" data-nsec-new>＋ New title</button></div></div>`)}`;
+    if (window.Voice) Voice.attach(box);
+    if (keep) { const i = $('[data-nq]', box); i.value = keep.v; i.focus(); try { i.setSelectionRange(keep.p, keep.p); } catch (_) { /* ignore */ } }
+  }
+  function newGroup(secId, name) {
+    name = (name || '').trim(); if (!name) return null;
+    const have = nGrps(secId).find((g) => g.name.toLowerCase() === name.toLowerCase()); if (have) return have;
+    const g = { id: uid(), t: 'grp', sec: secId, name, createdAt: Date.now() }; upsert('notes', g); return g;
+  }
+  async function groupAddDialog(secId) {
+    const sec = nById(secId); if (!sec) return;
+    const lbl = one(sec.groupLabel || 'Buttons');
+    const body = document.createElement('div');
+    body.innerHTML = `<label class="field"><span>New ${esc(lbl.toLowerCase())} for “${esc(sec.name)}”</span><input name="gname" data-mic autocomplete="off" placeholder="e.g. Acme Supply"></label>`;
+    if (window.Voice) Voice.attach(body);
+    setTimeout(() => body.querySelector('input').focus(), 60);
+    const ok = await modal({ title: `＋ ${esc(lbl)}`, body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Add', cls: 'btn-primary', validate: (b) => !!b.querySelector('input').value.trim() }] });
+    if (ok) newGroup(secId, body.querySelector('input').value);
+  }
+  async function sectionDialog(rec) {
+    const sec = rec ? clone(rec) : { id: uid(), t: 'sec', name: '', groupLabel: 'Companies', fields: [], createdAt: Date.now() };
+    let fields = clone(sec.fields || []);
+    let grps = rec ? nGrps(sec.id).map((g) => ({ id: g.id, name: g.name, orig: g.name })) : [];
+    const body = document.createElement('div');
+    const fRow = (f, i) => `<div class="frow"><input data-fl="${i}" value="${esc(f.label)}" placeholder="Field name" aria-label="Field name"><select data-ft="${i}" aria-label="Kind">${Object.entries(FTYPES).map(([k, l]) => `<option value="${k}"${k === f.type ? ' selected' : ''}>${l}</option>`).join('')}</select><button type="button" class="ic x" data-fdel="${i}" title="Remove field" aria-label="Remove field">✕</button></div>`;
+    const gRow = (g, i) => `<div class="frow"><input data-gl="${i}" value="${esc(g.name)}" placeholder="Name" aria-label="Button name"><button type="button" class="ic x" data-gdel="${i}" title="Remove" aria-label="Remove">✕</button></div>`;
+    const paint = () => {
+      body.querySelector('[data-flist]').innerHTML = fields.length ? fields.map(fRow).join('') : '<p class="muted small">No extra fields — notes will just have text.</p>';
+      body.querySelector('[data-glist]').innerHTML = grps.length ? grps.map(gRow).join('') : '<p class="muted small">None yet.</p>';
+      body.querySelector('[data-presets]').innerHTML = FIELD_PRESETS.filter(([l]) => !fields.some((f) => f.label.toLowerCase() === l.toLowerCase())).map(([l, t]) => `<button type="button" class="bullet" data-fpre="${esc(l)}" data-type="${t}">＋ ${esc(l)}</button>`).join('');
+    };
+    body.innerHTML = `<div class="form-grid">
+        <label class="field"><span>Title *</span><input name="sname" data-mic value="${esc(sec.name)}" placeholder="e.g. Discrepancies"></label>
+        <label class="field"><span>Bullet buttons are…</span><input name="glabel" value="${esc(sec.groupLabel || '')}" placeholder="e.g. Companies"></label></div>
+      <h4 class="nh">Bullet buttons <span class="muted small">(listed A→Z)</span></h4><div data-glist></div>
+      <div class="frow"><input data-gnew placeholder="Add one… (press Enter)" aria-label="New button"><button type="button" class="btn btn-sm" data-gadd>＋ Add</button></div>
+      <h4 class="nh">Fields in each note <span class="muted small">(the note text is always there)</span></h4><div data-flist></div>
+      <div class="bullets" data-presets></div><button type="button" class="btn btn-sm" data-fadd>＋ Other field</button>
+      ${rec ? '<hr><button type="button" class="btn btn-sm btn-danger" data-sdel>🗑 Delete this title and all its notes</button>' : ''}`;
+    const sync = () => {
+      $$('[data-fl]', body).forEach((i) => { fields[+i.dataset.fl].label = i.value; }); $$('[data-ft]', body).forEach((i) => { fields[+i.dataset.ft].type = i.value; });
+      $$('[data-gl]', body).forEach((i) => { grps[+i.dataset.gl].name = i.value; });
+    };
+    const addG = () => { const i = body.querySelector('[data-gnew]'), v = i.value.trim(); if (!v) return; sync(); if (!grps.some((g) => g.name.trim().toLowerCase() === v.toLowerCase())) grps.push({ id: null, name: v }); grps.sort((a, b) => abc(a.name, b.name)); i.value = ''; paint(); i.focus(); };
+    let delSec = false;
+    body.addEventListener('click', async (e) => {
+      const t = e.target;
+      if (t.closest('[data-fadd]')) { sync(); fields.push({ k: 'f' + uid().slice(-6), label: '', type: 'text' }); paint(); const L = $$('[data-fl]', body); L[L.length - 1].focus(); }
+      const pre = t.closest('[data-fpre]'); if (pre) { sync(); fields.push({ k: 'f' + uid().slice(-6), label: pre.dataset.fpre, type: pre.dataset.type }); paint(); }
+      const fd = t.closest('[data-fdel]'); if (fd) { sync(); fields.splice(+fd.dataset.fdel, 1); paint(); }
+      if (t.closest('[data-gadd]')) addG();
+      const gd = t.closest('[data-gdel]'); if (gd) { sync(); grps.splice(+gd.dataset.gdel, 1); paint(); }
+      if (t.closest('[data-sdel]')) { delSec = true; closeModal('del'); }
+    });
+    body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-gnew]')) { e.preventDefault(); e.stopPropagation(); addG(); } });
+    paint();
+    if (window.Voice) Voice.attach(body);
+    if (!rec) setTimeout(() => body.querySelector('[name=sname]').focus(), 60);
+    const ok = await modal({ title: rec ? '✏️ Edit title' : '📂 New title', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Save', cls: 'btn-primary', validate: (b) => { const i = b.querySelector('[name=sname]'); if (!i.value.trim()) { i.focus(); return false; } return true; } }] });
+    if (delSec) {
+      const items = nItems(sec.id);
+      if (!(await confirmBox(`Delete “${sec.name}”?`, `The title, its ${nGrps(sec.id).length} buttons and ${items.length} notes move to Recently deleted (kept 30 days).`, 'Delete', true))) return;
+      toTrash([...items.map((n) => n.id), ...nGrps(sec.id).map((g) => g.id), sec.id]); toast(`“${sec.name}” moved to Recently deleted`, '', { label: 'Undo', fn: undoLast }); return;
+    }
+    if (!ok) return;
+    sync(); addG();
+    const removed = nGrps(sec.id).filter((g) => !grps.some((x) => x.id === g.id));
+    const lose = removed.flatMap((g) => nItems(sec.id, g.id));
+    if (removed.length && lose.length && !(await confirmBox('Remove buttons?', `${removed.map((g) => '“' + g.name + '”').join(', ')} ${removed.length === 1 ? 'has' : 'have'} ${lose.length} note${lose.length === 1 ? '' : 's'}. They’ll move to Recently deleted too.`, 'Remove', true))) return;
+    upsert('notes', { ...sec, name: body.querySelector('[name=sname]').value.trim(), groupLabel: body.querySelector('[name=glabel]').value.trim() || 'Buttons', fields: fields.filter((f) => f.label.trim()).map((f) => ({ ...f, label: f.label.trim() })) });
+    grps.forEach((g) => { const nm = g.name.trim(); if (!nm) return; if (g.id) { const cur = nById(g.id); if (cur && cur.name !== nm) upsert('notes', { ...clone(cur), name: nm }); } else newGroup(sec.id, nm); });
+    if (removed.length) toTrash([...lose.map((n) => n.id), ...removed.map((g) => g.id)]);
+    if (!rec) { ui.nClosed && delete ui.nClosed['s:' + sec.id]; saveUi(); show('notes'); }
+  }
+  async function noteDialog(rec, secId, grpId) {
+    if (!nSecs().length) { sectionDialog(null); return; }
+    const n = rec ? clone(rec) : { id: uid(), t: 'note', sec: secId || (nSecs()[0] || {}).id, grp: grpId || '', text: '', vals: {}, pin: false, resolved: false, createdAt: Date.now() };
+    const st = { sec: n.sec, grp: n.grp || '' };
+    const body = document.createElement('div');
+    const draw = () => {
+      const sec = nById(st.sec) || nSecs()[0], lbl = sec.groupLabel || 'Buttons';
+      const keepVals = {}; $$('[data-fv]', body).forEach((i) => { keepVals[i.dataset.fv] = i.value; });
+      const text = body.querySelector('[name=ntext]') ? body.querySelector('[name=ntext]').value : n.text || '';
+      body.innerHTML = `<label class="field"><span>Title</span><select name="nsec">${nSecs().map((s) => `<option value="${esc(s.id)}"${s.id === sec.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+        <div class="field"><span>${esc(lbl)}</span><div class="bullets">${nGrps(sec.id).map((g) => `<button type="button" class="bullet${st.grp === g.id ? ' on' : ''}" data-ngpick="${esc(g.id)}">${esc(g.name)}</button>`).join('')}
+          <span class="frow inline"><input data-ngnew placeholder="＋ New ${esc(one(lbl).toLowerCase())}" aria-label="New button"></span></div></div>
+        ${(sec.fields || []).length ? `<div class="form-grid">${sec.fields.map((f) => { const v = f.k in keepVals ? keepVals[f.k] : (n.vals || {})[f.k] ?? ''; return `<label class="field"><span>${esc(f.label)}</span><input data-fv="${esc(f.k)}" ${f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : 'data-mic'} value="${esc(v)}" ${f.type === 'amount' ? 'placeholder="0.00"' : ''}></label>`; }).join('')}</div>` : ''}
+        <label class="field"><span>Note</span><textarea name="ntext" data-mic rows="4" placeholder="What to remember — items sent wrong, missing items, who you spoke to…">${esc(text)}</textarea></label>
+        <div class="set-row"><label class="tog"><input type="checkbox" name="npin" ${n.pin ? 'checked' : ''}> ★ Show on Home</label><label class="tog"><input type="checkbox" name="nres" ${n.resolved ? 'checked' : ''}> ✓ Resolved</label>
+          <button type="button" class="linklike small" data-nsec-fields="${esc(sec.id)}">✏️ Change fields / buttons</button></div>`;
+      if (window.Voice) Voice.attach(body);
+    };
+    draw();
+    body.addEventListener('change', (e) => { if (e.target.matches('[name=nsec]')) { st.sec = e.target.value; st.grp = ''; draw(); } });
+    body.addEventListener('click', (e) => {
+      const g = e.target.closest('[data-ngpick]'); if (g) { st.grp = st.grp === g.dataset.ngpick ? '' : g.dataset.ngpick; $$('[data-ngpick]', body).forEach((b) => b.classList.toggle('on', b.dataset.ngpick === st.grp)); }
+      const fe = e.target.closest('[data-nsec-fields]'); if (fe) { closeModal(null); setTimeout(() => sectionDialog(nById(fe.dataset.nsecFields)), 30); }
+    });
+    body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-ngnew]')) { e.preventDefault(); e.stopPropagation(); const gg = newGroup(st.sec, e.target.value); if (gg) { st.grp = gg.id; draw(); } } });
+    const ok = await modal({ title: rec ? '📝 Edit note' : '📝 New note', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: rec ? 'Save' : 'Save note', cls: 'btn-primary' }] });
+    if (!ok) return;
+    const pend = body.querySelector('[data-ngnew]'); if (pend && pend.value.trim()) { const gg = newGroup(st.sec, pend.value); if (gg) st.grp = gg.id; }
+    const sec = nById(st.sec), vals = {};
+    (sec.fields || []).forEach((f) => { const i = body.querySelector(`[data-fv="${f.k}"]`); let v = i ? i.value.trim() : ''; if (v && (f.type === 'amount' || f.type === 'number')) { const x = num(v); v = x === null ? v : f.type === 'amount' ? round2(x) : x; } if (v !== '') vals[f.k] = v; });
+    Object.entries(n.vals || {}).forEach(([k, v]) => { if (!(sec.fields || []).some((f) => f.k === k) && n.sec === st.sec) vals[k] = v; }); // keep values of a field you removed, in case it comes back
+    upsert('notes', { ...n, sec: st.sec, grp: st.grp, vals, text: body.querySelector('[name=ntext]').value.trim(), pin: body.querySelector('[name=npin]').checked, resolved: body.querySelector('[name=nres]').checked });
+    if (!rec) toast('Note saved 📝', 'ok');
+  }
+  function homeNotes() {
+    const pins = D.notes.filter((r) => r.t === 'note' && r.pin && !r.resolved).sort(noteSort);
+    const secs = nSecs();
+    return `<div class="card-head"><h3>📝 Notes</h3>${layout().hidden.includes('notes') ? '' : '<button type="button" class="linklike small" data-go="notes">See all</button>'}</div>
+      ${pins.length ? limited('hnotes', pins, showCfg().due, (n) => { const s = nById(n.sec), g = n.grp && nById(n.grp); return `<div class="mini"><span>★</span><span class="t" data-nedit="${esc(n.id)}">${esc(noteHead(n))}<small class="muted"> · ${esc(s ? s.name : '')}${g ? ' › ' + esc(g.name) : ''}</small></span></div>`; })
+        : secs.length ? '<p class="muted small">Tap ☆ on a note to keep it here.</p>' : '<p class="muted small">No notes yet.</p>'}
+      ${secs.length ? `<div class="chips">${secs.map((s) => { const c = nItems(s.id).filter((x) => !x.resolved).length; return `<button type="button" class="chip" data-go="notes">📂 ${esc(s.name)}${c ? ` <b>${c}</b>` : ''}</button>`; }).join('')}</div>` : ''}`;
+  }
+
   /* ---------- CREDIT MEMOS (kept with payments, but never counted as payments) ---------- */
   function filteredMemos(sc) {
     const q = (ui.mq || '').trim().toLowerCase();
@@ -1236,10 +1422,12 @@
         .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9').localeCompare(String(b.due || '9'))).slice(0, 25);
       const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4, p.memoNo, isMemo(p) ? 'credit memo' : '', ...invList(p)].join(' ')))
         .sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
+      const N = D.notes.filter((n) => n.t === 'note' && hit([n.text, (nById(n.sec) || {}).name, (n.grp && nById(n.grp) || {}).name, ...Object.values(n.vals || {})].join(' '))).slice(0, 25);
       const H = window.Joy ? holsBetween(today(), addDays(today(), 400)).filter((h) => h.day === 1 && hit(h.name)).slice(0, 4) : [];
       const G = gDays(addDays(today(), -31), addDays(today(), 400)).filter((x) => x.first && hit([x.e.title, x.e.loc, x.e.desc, x.cal].join(' '))).slice(0, 15);
       box.innerHTML = (T.length ? `<h4>🔮 Reminders</h4>${T.map((r) => `<button type="button" class="sitem" data-s-todo="${esc(r.id)}"><span>${r.done ? '✅' : r.special === 'birthday' ? '🎂' : '🔮'}</span><b>${esc(showTitle(r))}</b><em>${esc(fmtDue(r) || 'Anytime')}</em></button>`).join('')}` : '')
         + (P.length ? `<h4>💵 Payments</h4>${P.map((p) => `<button type="button" class="sitem" data-s-pay="${esc(p.id)}"><span>${isMemo(p) ? '📄' : (METHODS[p.method] || METHODS.other)[0]}</span><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}${p.checkNo ? ' · #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' · ' + esc(cardTxt(p)) : ''}</b><em>${esc(fmtDate(p.date, true))} · ${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</em></button>`).join('')}` : '')
+        + (N.length ? `<h4>📝 Notes</h4>${N.map((n) => `<button type="button" class="sitem" data-s-note="${esc(n.id)}"><span>📝</span><b>${esc(noteHead(n))}</b><em>${esc((nById(n.sec) || {}).name || '')}${n.grp && nById(n.grp) ? ' › ' + esc(nById(n.grp).name) : ''}</em></button>`).join('')}` : '')
         + (G.length ? `<h4>📅 Google Calendar</h4>${G.map((x) => `<button type="button" class="sitem" data-s-g="${esc(x.d)}"><span><i class="gdot" style="background:${esc(x.color)}"></i></span><b>${esc(x.e.title)}</b><em>${esc(fmtDate(x.d, true))}</em></button>`).join('')}` : '')
         + (H.length ? `<h4>🎉 Holidays</h4>${H.map((h) => `<div class="sitem"><span>${h.icon}</span><b>${esc(h.name)}</b><em>${esc(fmtDate(h.d, true))}</em></div>`).join('')}` : '')
         || '<p class="muted">Nothing found.</p>';
@@ -1249,6 +1437,7 @@
       const t = e.target.closest('[data-s-todo]'), p = e.target.closest('[data-s-pay]');
       if (t) { const r = D.todos.find((x) => x.id === t.dataset.sTodo); closeModal(null); setTimeout(() => todoDialog(r), 30); }
       if (p) { const r = D.pays.find((x) => x.id === p.dataset.sPay); closeModal(null); setTimeout(() => payDialog(r), 30); }
+      const nn = e.target.closest('[data-s-note]'); if (nn) { const r = nById(nn.dataset.sNote); closeModal(null); setTimeout(() => noteDialog(r), 30); }
       const g = e.target.closest('[data-s-g]'); if (g) { closeModal(null); ui.calSel = g.dataset.sG; ui.calMonth = g.dataset.sG.slice(0, 7); saveUi(); show(layout().hidden.includes('cal') ? 'home' : 'cal'); }
     });
     modal({ title: '🔍 Search everything', body, buttons: [{ label: 'Close', value: null, cls: 'btn-ghost' }] });
@@ -1527,7 +1716,7 @@
   const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} day${Math.round(m / 1440) === 1 ? '' : 's'} ago`; };
   function trashCard() {
     const L = [...D.trash].sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
-    const label = (t) => t.list === 'pays' ? `${isMemo(t.rec) ? '📄 Credit memo' : '💵'} ${t.rec.dir === 'in' ? 'From' : 'To'} ${esc(t.rec.party || '—')} · ${money(t.rec.amount)} · ${esc(fmtDate(t.rec.date || today(), true))}` : `${t.rec.done ? '✅' : '🔮'} ${esc(showTitle(t.rec))}${t.rec.due ? ' · ' + esc(fmtDate(t.rec.due, true)) : ''}`;
+    const label = (t) => t.list === 'notes' ? `📝 ${t.rec.t === 'sec' ? 'Title “' + esc(t.rec.name) + '”' : t.rec.t === 'grp' ? 'Button “' + esc(t.rec.name) + '”' : esc(noteHead(t.rec))}` : t.list === 'pays' ? `${isMemo(t.rec) ? '📄 Credit memo' : '💵'} ${t.rec.dir === 'in' ? 'From' : 'To'} ${esc(t.rec.party || '—')} · ${money(t.rec.amount)} · ${esc(fmtDate(t.rec.date || today(), true))}` : `${t.rec.done ? '✅' : '🔮'} ${esc(showTitle(t.rec))}${t.rec.due ? ' · ' + esc(fmtDate(t.rec.due, true)) : ''}`;
     return `<h3>🗑 Recently deleted</h3><p class="muted small">Deleted reminders and payments stay here for ${TRASH_DAYS} days on all your devices, then they’re gone for good.</p>
       ${L.length ? `<div class="set-row" style="margin-bottom:8px"><button type="button" class="btn btn-sm btn-primary" data-trash-all>↩ Restore all (${L.length})</button><button type="button" class="btn btn-sm btn-danger" data-trash-empty>Delete all for good</button></div>
         ${limited('trash', L, 20, (t) => `<div class="mini trash-row"><span class="t">${label(t)}</span><em>${esc(ago(t.deletedAt))}</em><button type="button" class="btn btn-sm" data-trash-restore="${esc(t.id)}">↩ Restore</button><button type="button" class="ic x" data-trash-purge="${esc(t.id)}" title="Delete for good" aria-label="Delete for good">✕</button></div>`)}`
@@ -1556,7 +1745,7 @@
   }
   async function snapshotDownload(key) {
     const snap = await readSnapshot(key);
-    download(new Blob([JSON.stringify({ app: 'Remember-All', version: 1, appVersion: APP_VERSION, exported: new Date(snap.at).toISOString(), todos: snap.todos, pays: snap.pays }, null, 1)], { type: 'application/json' }), `Remember-All-snapshot-${toISO(new Date(snap.at))}.json`);
+    download(new Blob([JSON.stringify({ app: 'Remember-All', version: 1, appVersion: APP_VERSION, exported: new Date(snap.at).toISOString(), todos: snap.todos, pays: snap.pays, notes: snap.notes || [] }, null, 1)], { type: 'application/json' }), `Remember-All-snapshot-${toISO(new Date(snap.at))}.json`);
   }
   const UNLOCK_NOTES = {
     password: 'You type your Remember-All password each time you open the app. Safest.',
@@ -1571,7 +1760,7 @@
     const al = $('#autoLockField'); if (al) al.classList.toggle('hidden', u.mode === 'open');
   }
   function backup() {
-    const data = { app: 'Remember-All', version: 1, appVersion: APP_VERSION, exported: new Date().toISOString(), todos: D.todos, pays: D.pays };
+    const data = { app: 'Remember-All', version: 1, appVersion: APP_VERSION, exported: new Date().toISOString(), todos: D.todos, pays: D.pays, notes: D.notes };
     download(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), `Remember-All-backup-${today()}.json`);
     try { localStorage.setItem('ra.lastBackup', String(Date.now())); } catch (_) { /* ignore */ }
     toast('Backup downloaded', 'ok'); setTimeout(renderSettings, 50);
@@ -1582,22 +1771,23 @@
       const f = i.files && i.files[0]; if (!f) return;
       let data; try { data = JSON.parse(await f.text()); } catch (_) { toast('That file isn’t a Remember-All backup.', 'err'); return; }
       if (!data || data.app !== 'Remember-All' || !Array.isArray(data.todos) || !Array.isArray(data.pays)) { toast('That file isn’t a Remember-All backup.', 'err'); return; }
-      const how = await modal({ title: 'Restore backup', body: `<p>The backup has <b>${data.todos.length}</b> reminders and <b>${data.pays.length}</b> payments.</p><p><b>Add to my list</b> keeps what's here and adds anything missing. <b>Replace all</b> swaps your list for the backup.</p>`,
+      data.notes = Array.isArray(data.notes) ? data.notes : [];
+      const how = await modal({ title: 'Restore backup', body: `<p>The backup has <b>${data.todos.length}</b> reminders and <b>${data.pays.length}</b> payments${data.notes.length ? ` and <b>${data.notes.filter((r) => r.t === 'note').length}</b> notes` : ''}.</p><p><b>Add to my list</b> keeps what's here and adds anything missing. <b>Replace all</b> swaps your list for the backup.</p>`,
         buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' }, { label: 'Add to my list', value: 'merge', cls: '' }, { label: 'Replace all', value: 'replace', cls: 'btn-danger' }] });
       if (!how) return;
       const now = Date.now();
       await takeSnapshot('before restoring a backup');
       if (how === 'replace') {
-        const keep = new Set([...data.todos, ...data.pays].map((r) => r.id));
-        toTrash([...D.todos, ...D.pays].filter((r) => !keep.has(r.id)).map((r) => r.id));
-        D.todos = data.todos.map((r) => ({ ...r, updatedAt: now })); D.pays = data.pays.map((r) => ({ ...r, updatedAt: now }));
-        [...D.todos, ...D.pays].forEach((r) => { delete D.gone[r.id]; D.dirty[r.id] = 1; });
-      } else ['todos', 'pays'].forEach((k) => {
+        const keep = new Set([...data.todos, ...data.pays, ...data.notes].map((r) => r.id));
+        toTrash([...D.todos, ...D.pays, ...D.notes].filter((r) => !keep.has(r.id)).map((r) => r.id));
+        D.todos = data.todos.map((r) => ({ ...r, updatedAt: now })); D.pays = data.pays.map((r) => ({ ...r, updatedAt: now })); D.notes = data.notes.map((r) => ({ ...r, updatedAt: now }));
+        [...D.todos, ...D.pays, ...D.notes].forEach((r) => { delete D.gone[r.id]; D.dirty[r.id] = 1; });
+      } else LISTS.forEach((k) => {
         const have = new Map(D[k].map((r) => [r.id, r]));
         data[k].forEach((r) => { const h = have.get(r.id); if (!h || (r.updatedAt || 0) > (h.updatedAt || 0)) { have.set(r.id, { ...r, updatedAt: Math.max(now, (r.updatedAt || 0)) }); delete D.gone[r.id]; D.dirty[r.id] = 1; } });
         D[k] = [...have.values()];
       });
-      const live = new Set([...D.todos, ...D.pays].map((r) => r.id)); D.trash = D.trash.filter((t) => !live.has(t.id));
+      const live = new Set([...D.todos, ...D.pays, ...D.notes].map((r) => r.id)); D.trash = D.trash.filter((t) => !live.has(t.id));
       persist(); refresh(); kick(); toast('Backup restored', 'ok', { label: 'Undo', fn: () => restoreSnapshotLatest() });
     };
     i.click();
@@ -1663,17 +1853,17 @@
         return;
       }
       if (kind === 'trash') {
-        for (const k of ['todos', 'pays']) { const i = D[k].findIndex((x) => x.id === id); if (i >= 0) D[k].splice(i, 1); }
+        for (const k of LISTS) { const i = D[k].findIndex((x) => x.id === id); if (i >= 0) D[k].splice(i, 1); }
         D.trash = D.trash.filter((t) => t.id !== id); if (rec) D.trash.push(rec); delete D.gone[id]; return;
       }
-      const list = kind === 'pay' ? 'pays' : 'todos';
-      for (const k of ['todos', 'pays']) { const i = D[k].findIndex((x) => x.id === id); if (i >= 0 && (!rec || k !== list)) D[k].splice(i, 1); }
+      const list = kind === 'pay' ? 'pays' : kind === 'note' || (rec && NOTE_T.includes(rec.t)) ? 'notes' : 'todos';
+      for (const k of LISTS) { const i = D[k].findIndex((x) => x.id === id); if (i >= 0 && (!rec || k !== list)) D[k].splice(i, 1); }
       D.trash = D.trash.filter((t) => t.id !== id);
       if (!rec) { D.gone[id] = Math.max(D.gone[id] || 0, u || Date.now()); return; }
       delete D.gone[id];
       const L = D[list], i = L.findIndex((x) => x.id === id); if (i >= 0) L[i] = rec; else L.push(rec);
     },
-    findLocal(id) { if (id === 'cfg') return D.cfg ? { rec: D.cfg, kind: 'cfg' } : null; if (id === 'gcache') return D.gcache ? { rec: D.gcache, kind: 'gcache' } : null; if (D.photos[id]) return { rec: D.photos[id], kind: 'photo' }; for (const [k, kind] of [['todos', 'todo'], ['pays', 'pay']]) { const r = D[k].find((x) => x.id === id); if (r) return { rec: r, kind }; } const t = D.trash.find((x) => x.id === id); if (t) return { rec: t, kind: 'trash' }; return null; },
+    findLocal(id) { if (id === 'cfg') return D.cfg ? { rec: D.cfg, kind: 'cfg' } : null; if (id === 'gcache') return D.gcache ? { rec: D.gcache, kind: 'gcache' } : null; if (D.photos[id]) return { rec: D.photos[id], kind: 'photo' }; for (const k of LISTS) { const kind = KIND[k]; const r = D[k].find((x) => x.id === id); if (r) return { rec: r, kind }; } const t = D.trash.find((x) => x.id === id); if (t) return { rec: t, kind: 'trash' }; return null; },
     APP_VERSION
   };
 
@@ -1755,6 +1945,16 @@
       if ((b = t.closest('[data-go]'))) { show(b.dataset.go); return; }
       if (t.closest('[data-csv]')) { csv(); return; }
       if (t.closest('[data-mcsv]')) { memoCsv(); return; }
+      if (t.closest('[data-nsec-new]')) { sectionDialog(null); return; }
+      if ((b = t.closest('[data-nsec-edit]'))) { e.preventDefault(); sectionDialog(nById(b.dataset.nsecEdit)); return; }
+      if ((b = t.closest('[data-nnew]'))) { e.preventDefault(); noteDialog(null, b.dataset.nnew || undefined, b.dataset.grp || ''); return; }
+      if ((b = t.closest('[data-nedit]'))) { const r = nById(b.dataset.nedit); if (r) noteDialog(r); return; }
+      if ((b = t.closest('[data-nres]'))) { const r = nById(b.dataset.nres); if (r) upsert('notes', { ...clone(r), resolved: !r.resolved }); return; }
+      if ((b = t.closest('[data-npin]'))) { const r = nById(b.dataset.npin); if (r) { upsert('notes', { ...clone(r), pin: !r.pin }); toast(r.pin ? 'Removed from Home' : 'Pinned to Home ★', 'ok'); } return; }
+      if ((b = t.closest('[data-ndel]'))) { const r = nById(b.dataset.ndel); if (r) remove('notes', r, 'Note'); return; }
+      if ((b = t.closest('[data-npick]'))) { ui.nPick = { ...(ui.nPick || {}), [b.dataset.npick]: b.dataset.v }; saveUi(); refresh(); return; }
+      if ((b = t.closest('[data-ngrp-add]'))) { groupAddDialog(b.dataset.ngrpAdd); return; }
+      if ((b = t.closest('[data-ncol-all]'))) { const C = nClosed(); nSecs().forEach((x) => { if (b.dataset.ncolAll === '1') C['s:' + x.id] = 1; else delete C['s:' + x.id]; }); saveUi(); refresh(); return; }
       if ((b = t.closest('[data-new-memo]'))) { payDialog(null, b.dataset.newMemo === 'out' ? 'out' : 'in', ui.mMode === 'business' || ui.mMode === 'personal' ? ui.mMode : undefined, undefined, false, { type: 'memo', method: '', status: 'open' }); return; }
       if ((b = t.closest('[data-mstat]'))) { const r = D.pays.find((x) => x.id === b.dataset.mstat); if (r) { upsert('pays', { ...clone(r), status: r.status === 'applied' ? 'open' : 'applied' }); refresh(); } return; }
       if (t.closest('[data-lock]')) { showLock(true); return; }
@@ -1787,6 +1987,7 @@
     document.addEventListener('change', (e) => {
       const t = e.target;
       if (t.matches('[data-show-done]')) { ui.showDone = t.checked; saveUi(); refresh(); }
+      if (t.matches('[data-nres-show]')) { ui.nResolved = t.checked; saveUi(); refresh(); return; }
       if (t.matches('[data-sel]')) { ui[t.dataset.sel] = t.value; saveUi(); refresh(); }
       if (t.matches('[data-cal-pays]')) { ui.calPays = t.checked; saveUi(); refresh(); }
       if (t.matches('[data-show-cfg]')) { const k = t.dataset.showCfg, v = t.type === 'checkbox' ? t.checked : /^\d+$/.test(t.value) ? +t.value : t.value; setLayout({ show: { ...showCfg(), [k]: v } }); toast('Saved', 'ok'); }
@@ -1814,8 +2015,8 @@
       const before = lastW; lastW = innerWidth; if ((before < 640) === (innerWidth < 640)) return; // same phone/computer layout → nothing to rebuild
       const h = $('#view-home'); if (KEY && h) { delete h.dataset.sig; if (currentView() === 'home') renderHome(); }
     }, 300));
-    document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-done-box]')) { ui.doneOpen = e.target.open; saveUi(); } }, true);
-    document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-mq]')) { ui.mq = e.target.value; saveUi(); refresh(); } });
+    document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-done-box]')) { ui.doneOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-ncol]')) { const C = nClosed(); if (e.target.open) delete C[e.target.dataset.ncol]; else C[e.target.dataset.ncol] = 1; saveUi(); } }, true);
+    document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-mq]')) { ui.mq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-nq]')) { ui.nq = e.target.value; saveUi(); refresh(); } });
     // the date changes at midnight — redraw if the app stays open
     let day = today(); setInterval(() => { if (today() !== day) { day = today(); refresh(); } }, 60000);
     showLock();

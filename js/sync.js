@@ -145,7 +145,7 @@
     if (first && !m.fromCache) {
       first = false;
       // anything this device has that the cloud doesn't (or has older) goes up
-      [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : []), ...(D.trash || [])].forEach((r) => { if (!(r.id in remoteU) || (r.updatedAt || 0) > remoteU[r.id]) D.dirty[r.id] = 1; });
+      [...D.todos, ...D.pays, ...(D.notes || []), ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : []), ...(D.trash || [])].forEach((r) => { if (!(r.id in remoteU) || (r.updatedAt || 0) > remoteU[r.id]) D.dirty[r.id] = 1; });
       Object.entries(D.gone).forEach(([id, t]) => { if (!(id in remoteU) || t > remoteU[id]) D.dirty[id] = 1; });
       // forget very old delete markers that the cloud already has
       const old = Date.now() - 120 * 86400000; Object.entries(D.gone).forEach(([id, t]) => { if (t < old && !D.dirty[id]) delete D.gone[id]; });
@@ -163,7 +163,7 @@
     const problems = [];
     try {
       // reminders and payments first, then settings, then photos and the Google events copy
-      const rank = (id) => { const l = RA().findLocal(id); if (!l) return 0; return l.kind === 'todo' || l.kind === 'pay' || l.kind === 'trash' ? 0 : l.kind === 'cfg' ? 1 : l.kind === 'photo' ? 2 : 3; };
+      const rank = (id) => { const l = RA().findLocal(id); if (!l) return 0; return l.kind === 'todo' || l.kind === 'pay' || l.kind === 'note' || l.kind === 'trash' ? 0 : l.kind === 'cfg' ? 1 : l.kind === 'photo' ? 2 : 3; };
       ids.sort((x, y) => rank(x) - rank(y));
       const ops = [];
       for (const id of ids) {
@@ -234,7 +234,7 @@
     const D = RA().D;
     stop();
     await ad.setDoc(metaPath(), { salt: meta.salt, check: meta.check, created: meta.created, v: 1 });
-    [...D.todos, ...D.pays, ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : []), ...(D.trash || [])].forEach((r) => { D.dirty[r.id] = 1; }); Object.keys(D.gone).forEach((id) => { D.dirty[id] = 1; });
+    [...D.todos, ...D.pays, ...(D.notes || []), ...Object.values(D.photos || {}), ...(D.cfg ? [D.cfg] : []), ...(D.gcache ? [D.gcache] : []), ...(D.trash || [])].forEach((r) => { D.dirty[r.id] = 1; }); Object.keys(D.gone).forEach((id) => { D.dirty[id] = 1; });
     await RA().persistNow(); connect();
   }
   // a brand-new device: sign in to the cloud and open the list that's already there
