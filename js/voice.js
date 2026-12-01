@@ -144,6 +144,8 @@
     let s = ' ' + String(text || '') + ' ', dir = 'out', method = '', checkNo = '', amount = '';
     if (/\b(received|receive|got|collected|deposit(?:ed)?|paid me|gave me|sold)\b/i.test(s) || (/\bfrom\b/i.test(s) && !/\bto\b/i.test(s))) dir = 'in';
     let cardLast4 = '', cardBank = '';
+    let invoices = [];
+    s = s.replace(/\binv(?:oice)?s?\.?\s*(?:numbers?|nos?\.?|#)?\s*#?\s*([a-z]*-?\d[\w-]*(?:\s*(?:,|and|&|\+)\s*#?\s*[a-z]*-?\d[\w-]*)*)/i, (a, list) => { invoices = list.split(/\s*(?:,|and|&|\+)\s*/i).map((x) => x.replace(/^#\s*/, '').trim()).filter(Boolean); return ' '; });
     s = s.replace(/\b(?:on|with|using) (?:my |the )?([a-z][a-z&]*(?: [a-z&]+)?) (?:credit )?card\b/i, (a, b) => { if (/^(a|my|the|credit|debit)$/i.test(b)) return a; cardBank = b.replace(/\b\w/g, (c) => c.toUpperCase()); method = 'card'; return ' '; });
     s = s.replace(/\b(?:(?:credit )?card\s+)?(?:ending|ends)(?:\s+in|\s+with)?\s+(\d)\s*(\d)\s*(\d)\s*(\d)\b/i, (a, ...d) => { cardLast4 = d.slice(0, 4).join(''); method = 'card'; return ' card '; });
     s = s.replace(/\b(?:i )?wrote (?:a |out a )?(?:check|cheque)\b/i, () => { method = 'check'; return ' '; });
@@ -164,7 +166,7 @@
     let party = '';
     s = s.replace(/\b(?:to|from)\s+(?:the\s+)?(.+)$/i, (a, p) => { party = tidy(p); return ' '; });
     if (!party) party = tidy(s.replace(/\b(?:a|an|the|payment|money|i|me)\b/gi, ' '));
-    return { dir, method, amount, checkNo, cardLast4, cardBank, party: party ? cap(party) : '', memo: memo ? cap(memo) : '', date: due, scope };
+    return { dir, method, amount, checkNo, cardLast4, cardBank, invoices, party: party ? cap(party) : '', memo: memo ? cap(memo) : '', date: due, scope };
   }
 
   global.Voice = { supported: !!SR, listen, stop, attach, parseTodo, parsePay, dateOf };

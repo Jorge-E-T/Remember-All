@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.01f';
+  const APP_VERSION = '2026.12.01g';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -233,6 +233,10 @@
      DATA
      ===================================================== */
   const SCOPES = { business: ['💼', 'Business'], personal: ['🏠', 'Personal'] };
+  const isMemo = (p) => p.type === 'memo';
+  const realPays = () => D.pays.filter((p) => !isMemo(p)), memoList = () => D.pays.filter(isMemo);
+  const invList = (p) => (Array.isArray(p.invoices) ? p.invoices : []).filter(Boolean);
+  const invTxt = (p) => { const L = invList(p); return L.length ? (L.length > 1 ? 'Invoices ' : 'Invoice ') + L.map((x) => '#' + x).join(', ') : ''; };
   const cardTxt = (p) => p.method === 'card' && (p.cardBank || p.cardLast4) ? [p.cardBank || '', p.cardLast4 ? '••' + p.cardLast4 : ''].filter(Boolean).join(' ') : '';
   const METHODS = { cash: ['💵', 'Cash'], check: ['🧾', 'Check'], card: ['💳', 'Credit Card'], other: ['🔸', 'Other'] };
   const REPEATS = { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', monthly: 'Every month', yearly: 'Every year' };
@@ -394,7 +398,7 @@
     return dayWord(r.due) + (r.time ? ' · ' + fmtTime(r.time) : '');
   };
   const sum = (L) => round2(L.reduce((s, p) => s + (+p.amount || 0), 0));
-  const monthPays = () => D.pays.filter((p) => (p.date || '').slice(0, 7) === today().slice(0, 7));
+  const monthPays = () => realPays().filter((p) => (p.date || '').slice(0, 7) === today().slice(0, 7));
   const lastScope = () => { try { return localStorage.getItem('ra.scope') || 'business'; } catch (_) { return 'business'; } };
   const keepScope = (s) => { try { localStorage.setItem('ra.scope', s); } catch (_) { /* ignore */ } };
 
@@ -580,22 +584,28 @@
     keepScope(r.scope); upsert('todos', r);
     if (!rec) toast(sp === 'birthday' ? 'Birthday saved 🎂' : 'Reminder saved 🔮', 'ok');
   }
+  const invInput = (v, i) => `<div class="inv-row"><input name="inv${i}" autocomplete="off" value="${esc(v)}" placeholder="${i ? 'Another invoice #' : 'e.g. 10452'}" aria-label="Invoice number"><button type="button" class="ic x" data-inv-del title="Remove this invoice" aria-label="Remove invoice">✕</button></div>`;
   async function payDialog(rec, dir = 'out', scope, date, listenNow = false, preset = {}) {
     const r = rec ? clone(rec) : { id: uid(), dir, method: 'check', amount: '', date: date || today(), party: '', checkNo: '', memo: '', cat: '', scope: scope || lastScope(), createdAt: Date.now(), ...preset };
+    const memoMode = isMemo(r); if (memoMode && !r.status) r.status = 'open';
     const parties = [...new Set(D.pays.map((p) => p.party).filter(Boolean))].sort();
-    const nextCheck = (() => { const n = D.pays.filter((p) => p.method === 'check' && p.dir === 'out' && /^\d+$/.test(p.checkNo || '')).map((p) => +p.checkNo); return n.length ? String(Math.max(...n) + 1) : ''; })();
+    const nextCheck = (() => { const n = realPays().filter((p) => p.method === 'check' && p.dir === 'out' && /^\d+$/.test(p.checkNo || '')).map((p) => +p.checkNo); return n.length ? String(Math.max(...n) + 1) : ''; })();
     let pics = (r.photos || []).filter((x) => D.photos[x]).map((x) => ({ id: x, data: D.photos[x].data, old: true }));
     let picWork = Promise.resolve();
     const body = document.createElement('div');
     body.innerHTML = `<div class="segs">
-        <div class="seg" data-name="dir"><button type="button" data-v="out">⬆ I paid</button><button type="button" data-v="in">⬇ I received</button></div>
-        <div class="seg" data-name="method">${Object.entries(METHODS).map(([k, [i, l]]) => `<button type="button" data-v="${k}">${i} ${l}</button>`).join('')}</div>
+        ${memoMode ? `<div class="seg" data-name="dir"><button type="button" data-v="in">⬇ Credit I received</button><button type="button" data-v="out">⬆ Credit I issued</button></div>
+        <div class="seg" data-name="status"><button type="button" data-v="open">○ Open</button><button type="button" data-v="applied">✓ Applied / used</button></div>`
+        : `<div class="seg" data-name="dir"><button type="button" data-v="out">⬆ I paid</button><button type="button" data-v="in">⬇ I received</button></div>
+        <div class="seg" data-name="method">${Object.entries(METHODS).map(([k, [i, l]]) => `<button type="button" data-v="${k}">${i} ${l}</button>`).join('')}</div>`}
         <div class="seg" data-name="scope">${Object.entries(SCOPES).map(([k, [i, l]]) => `<button type="button" data-v="${k}">${i} ${l}</button>`).join('')}</div>
       </div>
       <div class="form-grid">
         <label class="field"><span>Amount *</span><input name="amount" inputmode="decimal" placeholder="0.00" value="${r.amount === '' ? '' : esc(r.amount)}"></label>
         <label class="field"><span>Date</span><input type="date" name="date" value="${esc(r.date)}"></label>
         <label class="field"><span data-party-label>Paid to</span><input name="party" data-mic list="dlParty" value="${esc(r.party || '')}" placeholder="Person or company"></label>
+        ${memoMode ? `<label class="field"><span>Credit memo #</span><input name="memoNo" autocomplete="off" value="${esc(r.memoNo || '')}" placeholder="e.g. CM-1001"></label>` : ''}
+        <div class="field inv-field"><span>Invoice #</span><div class="inv-list" data-inv>${(invList(r).length ? invList(r) : ['']).map((v, i) => invInput(v, i)).join('')}</div><button type="button" class="btn btn-sm inv-add" data-inv-add title="Add another invoice">＋ Another invoice</button></div>
         <label class="field" data-checkno><span>Check #</span><input name="checkNo" inputmode="numeric" value="${esc(r.checkNo || '')}" placeholder="${esc(nextCheck)}"></label>
         <label class="field" data-cardf><span>Bank / card</span><input name="cardBank" data-mic list="dlBank" value="${esc(r.cardBank || '')}" placeholder="e.g. Chase, Amex"></label>
         <label class="field" data-cardf><span>Last 4 digits</span><input name="cardLast4" inputmode="numeric" maxlength="4" autocomplete="off" value="${esc(r.cardLast4 || '')}" placeholder="1234"></label>
@@ -603,13 +613,13 @@
         <label class="field"><span>Memo</span><input name="memo" data-mic value="${esc(r.memo || '')}" placeholder="What it was for"></label>
       </div><datalist id="dlParty">${parties.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
       <datalist id="dlBank">${[...new Set(D.pays.filter((p) => p.cardBank).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((p) => p.cardBank))].map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
-      <div class="ph-row"><div class="ph-thumbs"></div><button type="button" class="btn btn-sm" data-ph-add>📷 Add photo of the check / receipt</button></div>`;
-    const st = { dir: r.dir, method: r.method, scope: r.scope };
+      <div class="ph-row"><div class="ph-thumbs"></div><button type="button" class="btn btn-sm" data-ph-add>${memoMode ? '📷 Add photo of the credit memo' : '📷 Add photo of the check / receipt'}</button></div>`;
+    const st = { dir: r.dir, method: r.method, scope: r.scope, status: r.status };
     const paint = () => {
       $$('.seg[data-name]', body).forEach((sg) => $$('button', sg).forEach((b) => b.classList.toggle('on', b.dataset.v === st[sg.dataset.name])));
-      body.querySelector('[data-party-label]').textContent = st.dir === 'in' ? 'Received from' : 'Paid to';
-      body.querySelector('[data-checkno]').classList.toggle('hidden', st.method !== 'check');
-      $$('[data-cardf]', body).forEach((el) => el.classList.toggle('hidden', st.method !== 'card'));
+      body.querySelector('[data-party-label]').textContent = memoMode ? (st.dir === 'in' ? 'Credit from' : 'Credit to') : st.dir === 'in' ? 'Received from' : 'Paid to';
+      body.querySelector('[data-checkno]').classList.toggle('hidden', memoMode || st.method !== 'check');
+      $$('[data-cardf]', body).forEach((el) => el.classList.toggle('hidden', memoMode || st.method !== 'card'));
     };
     { // pick a bank you've used before -> its last 4 fill in; last 4 = digits only
       const bk = body.querySelector('[name=cardBank]'), l4 = body.querySelector('[name=cardLast4]');
@@ -620,13 +630,15 @@
     body.addEventListener('click', async (e) => {
       const b = e.target.closest('.seg[data-name] button'); if (b) { st[b.closest('.seg').dataset.name] = b.dataset.v; paint(); return; }
       const d = e.target.closest('[data-ph-del]'); if (d) { pics.splice(+d.dataset.phDel, 1); paintPics(); return; }
+      if (e.target.closest('[data-inv-add]')) { const box = body.querySelector('[data-inv]'), last = [...box.querySelectorAll('input')].pop(); if (last && !last.value.trim()) { last.focus(); return; } box.insertAdjacentHTML('beforeend', invInput('', box.children.length)); box.lastElementChild.querySelector('input').focus(); return; }
+      const iv = e.target.closest('[data-inv-del]'); if (iv) { const box = body.querySelector('[data-inv]'); if (box.children.length > 1) iv.closest('.inv-row').remove(); else box.querySelector('input').value = ''; return; }
       if (e.target.closest('[data-ph-add]')) {
         const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
         inp.onchange = () => {
           const files = [...(inp.files || [])].slice(0, 4); if (!files.length) return;
           const note = body.querySelector('[data-ph-add]'); note.disabled = true; note.textContent = '⏳ Adding photo…';
           picWork = picWork.then(async () => { for (const f of files) { try { pics.push({ id: uid(), data: await shrinkPhoto(f) }); } catch (x) { toast(x.message || 'That picture couldn’t be added.', 'err'); } } paintPics(); })
-            .finally(() => { note.disabled = false; note.textContent = '📷 Add photo of the check / receipt'; });
+            .finally(() => { note.disabled = false; note.textContent = (memoMode ? '📷 Add photo of the credit memo' : '📷 Add photo of the check / receipt'); });
         };
         document.body.appendChild(inp); inp.style.display = 'none'; setTimeout(() => inp.remove(), 60000);
         inp.click();
@@ -634,9 +646,11 @@
     });
     paint(); paintPics(); wireCat(body);
     const P = (n) => body.querySelector(`[name="${n}"]`);
-    const say = sayBar(body, 'e.g. “Paid 450 dollars by check 1043 to Storage King for rent” or “Received 60 cash from the neighbor”', (t) => {
+    const say = sayBar(body, memoMode ? 'e.g. “Credit memo of 75 dollars from Acme for invoice 10452”' : 'e.g. “Paid 450 dollars by check 1043 to Acme for invoices 10452 and 10453” or “Received 60 cash from the neighbor”', (t) => {
       const x = Voice.parsePay(t, today());
-      st.dir = x.dir; if (x.method) st.method = x.method; if (x.scope) st.scope = x.scope;
+      if (memoMode) { x.dir = /\b(issued|issue|gave|give)\b/i.test(t) ? 'out' : 'in'; x.checkNo = ''; x.method = ''; x.cardLast4 = ''; x.cardBank = ''; }
+      st.dir = x.dir; if (x.method) st.method = x.method;
+      if (x.invoices && x.invoices.length) { const box = body.querySelector('[data-inv]'), have = [...box.querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean); box.innerHTML = [...new Set([...have, ...x.invoices])].map((v, i) => invInput(v, i)).join(''); } if (x.scope) st.scope = x.scope;
       if (x.amount) P('amount').value = x.amount; if (x.party) P('party').value = x.party; if (x.memo) P('memo').value = x.memo;
       if (x.checkNo) P('checkNo').value = x.checkNo; if (x.cardLast4) P('cardLast4').value = x.cardLast4; if (x.cardBank) P('cardBank').value = x.cardBank; if (x.date) P('date').value = x.date;
       const c = cats().find((k) => new RegExp(`\\b${k.replace(/[^\w ]/g, '')}\\b`, 'i').test(t)); if (c) P('cat').value = c;
@@ -644,13 +658,13 @@
     });
     if (window.Voice) Voice.attach(body);
     if (listenNow && say) setTimeout(say, 250);
-    const ok = await modal({ title: rec ? 'Edit payment' : r.billId ? '💵 Pay a bill' : '💵 Log a payment', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' },
-      { label: rec ? 'Save' : 'Save payment', cls: 'btn-primary', validate: (b) => { const a = b.querySelector('[name=amount]'); const n = num(a.value); if (n === null || n <= 0) { a.focus(); return false; } return true; } }] });
+    const ok = await modal({ title: memoMode ? (rec ? 'Edit credit memo' : '📄 New credit memo') : rec ? 'Edit payment' : r.billId ? '💵 Pay a bill' : '💵 Log a payment', body, buttons: [{ label: 'Cancel', value: null, cls: 'btn-ghost' },
+      { label: rec ? 'Save' : memoMode ? 'Save credit memo' : 'Save payment', cls: 'btn-primary', validate: (b) => { const a = b.querySelector('[name=amount]'); const n = num(a.value); if (n === null || n <= 0) { a.focus(); return false; } return true; } }] });
     if (!ok) return null;
     await picWork; // a photo still being prepared is included
     const f = (n) => body.querySelector(`[name="${n}"]`).value.trim();
-    let chk = st.method === 'check' ? f('checkNo') : '';
-    if (st.method === 'check' && !chk && st.dir === 'out' && !rec) chk = nextCheck;
+    let chk = !memoMode && st.method === 'check' ? f('checkNo') : '';
+    if (!memoMode && st.method === 'check' && !chk && st.dir === 'out' && !rec) chk = nextCheck;
     // photos: save new ones, forget removed ones
     const keep = new Set(pics.map((p) => p.id)), removed = (r.photos || []).filter((x) => !keep.has(x));
     for (const p of pics.filter((x) => !x.old)) {
@@ -658,9 +672,11 @@
       catch (x) { pics = pics.filter((y) => y !== p); toast('The payment was saved, but a photo couldn’t be: ' + (x.message || x), 'err'); }
     }
     if (removed.length) { removed.forEach((x) => { delete D.photos[x]; kvDel('ph:' + x).catch(() => {}); D.gone[x] = Date.now(); D.dirty[x] = 1; }); }
-    Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, cardBank: st.method === 'card' ? f('cardBank') : '', cardLast4: st.method === 'card' ? f('cardLast4').replace(/\D/g, '').slice(-4) : '', memo: f('memo'), cat: f('cat') === '__new' ? '' : f('cat'), photos: pics.map((p) => p.id) });
+    Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, cardBank: !memoMode && st.method === 'card' ? f('cardBank') : '', cardLast4: !memoMode && st.method === 'card' ? f('cardLast4').replace(/\D/g, '').slice(-4) : '',
+      invoices: [...new Set($$('[data-inv] input', body).map((i) => i.value.trim().replace(/^#\s*/, '')).filter(Boolean))], memo: f('memo'), cat: f('cat') === '__new' ? '' : f('cat'), photos: pics.map((p) => p.id) });
+    if (memoMode) Object.assign(r, { type: 'memo', method: '', status: st.status || 'open', memoNo: f('memoNo') });
     keepScope(r.scope); upsert('pays', r);
-    if (!rec) toast(`${st.dir === 'in' ? 'Received' : 'Paid'} ${money(r.amount)} logged`, 'ok');
+    if (!rec) toast(memoMode ? `Credit memo ${money(r.amount)} saved` : `${st.dir === 'in' ? 'Received' : 'Paid'} ${money(r.amount)} logged`, 'ok');
     return r;
   }
 
@@ -688,7 +704,7 @@
     if (!KEY) return;
     const keepY = scrollY;
     rollSpecials(); autoPurge(); holConfigure(); applyLayout(); paintPill(); paintUndo();
-    if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'settings') renderSettings();
+    if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'memo') renderMemos(); else if (v === 'settings') renderSettings();
     Orb.mount($('#topOrb'), 50, mood());
     decorateCards();
     if ($('#rmbList')) paintRemember();
@@ -795,7 +811,7 @@
   }
 
   /* ---------- LAYOUT (your own tab order, Home sections, colors) ---------- */
-  const TABDEF = { todo: ['✅', 'To do'], cal: ['📅', 'Calendar'], pay: ['💵', 'Payments'], settings: ['⚙️', 'Settings'] };
+  const TABDEF = { todo: ['✅', 'To do'], cal: ['📅', 'Calendar'], pay: ['💵', 'Payments'], memo: ['📄', 'Credit memos'], settings: ['⚙️', 'Settings'] };
   const HOMEDEF = { hero: ['🔮', 'Glass ball & summary', 'full'], mini: ['📅', 'Mini calendar', 'half'], due: ['✅', 'Coming up', 'half'], pays: ['💵', 'Recent payments', 'half'], month: ['📊', 'This month’s money', 'half'], events: ['🎉', 'Holidays & birthdays', 'half'] };
   const ACCENTS = {
     crimson: ['Crimson', '#7d1420', '#9b1c1c', '#c2413b', '#ff7a6b', '#2a0d12', '#4a121a'],
@@ -805,10 +821,11 @@
     amber: ['Amber', '#8a4b00', '#a86000', '#d4891f', '#ffc46b', '#2a1a05', '#4d300a'],
     slate: ['Slate', '#2f3a4a', '#445266', '#64748b', '#aebbd0', '#11161d', '#252e3b']
   };
-  const DEF_LAYOUT = { tabs: ['todo', 'cal', 'pay', 'settings'], hidden: [], home: ['hero', 'mini', 'due', 'events', 'pays', 'month'], homeHidden: ['month'], accent: 'crimson', ball: 'm', week: 0, homeWide: ['hero'] };
+  const DEF_LAYOUT = { tabs: ['todo', 'cal', 'pay', 'memo', 'settings'], hidden: [], home: ['hero', 'mini', 'due', 'events', 'pays', 'month'], homeHidden: ['month'], accent: 'crimson', ball: 'm', week: 0, homeWide: ['hero'] };
   function layout() {
     const L = { ...DEF_LAYOUT, ...((D.cfg && D.cfg.layout) || {}) };
     const fill = (arr, def) => [...(arr || []).filter((k) => def[k]), ...Object.keys(def).filter((k) => !(arr || []).includes(k))];
+    if (L.tabs && !L.tabs.includes('memo')) { const i = L.tabs.indexOf('pay'); L.tabs = [...L.tabs]; L.tabs.splice(i < 0 ? L.tabs.length : i + 1, 0, 'memo'); }
     L.tabs = fill(L.tabs, TABDEF); L.home = fill(L.home, HOMEDEF);
     L.hidden = (L.hidden || []).filter((k) => k !== 'settings'); L.homeHidden = L.homeHidden || [];
     return L;
@@ -870,7 +887,7 @@
     if ($('#home-pays')) {
       const pScopes = scopesFor(ui.pMode), pmany = pScopes.length > 1;
       const payList = (sc) => {
-        const Lp = [...D.pays].filter(inScope(sc)).sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0)), recent = Lp;
+        const Lp = realPays().filter(inScope(sc)).sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0)), recent = Lp;
         const mo = mp.filter(inScope(sc));
         return (sc ? scopeHead(sc, ` <span class="muted small">this month −${money(sum(mo.filter((p) => p.dir !== 'in')))} · +${money(sum(mo.filter((p) => p.dir === 'in')))}</span>`) : '')
           + (recent.length ? limited('pays-' + (sc || 'all'), recent, showCfg().pays, (p) => `<div class="mini"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><span class="t" data-pedit="${esc(p.id)}">${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</span><em>${esc(fmtDate(p.date))}</em>${photoThumb(p, 'ph-mini sm')}<b class="${p.dir === 'in' ? 'pos' : 'neg'}">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b></div>`)
@@ -993,25 +1010,35 @@
   }
 
   /* ---------- PAYMENTS ---------- */
-  function inRange(iso) {
-    const td = today();
-    if (ui.pRange === 'month') return iso.slice(0, 7) === td.slice(0, 7);
-    if (ui.pRange === 'last') { const d = new Date(td + 'T12:00:00'); d.setDate(1); d.setMonth(d.getMonth() - 1); return iso.slice(0, 7) === toISO(d).slice(0, 7); }
-    if (ui.pRange === 'year') return iso.slice(0, 4) === td.slice(0, 4);
-    if (ui.pRange === 'lastyear') return iso.slice(0, 4) === String(+td.slice(0, 4) - 1);
+  function inRange(iso, range) {
+    const td = today(), R = range || ui.pRange;
+    if (R === 'month') return iso.slice(0, 7) === td.slice(0, 7);
+    if (R === 'last') { const d = new Date(td + 'T12:00:00'); d.setDate(1); d.setMonth(d.getMonth() - 1); return iso.slice(0, 7) === toISO(d).slice(0, 7); }
+    if (R === 'year') return iso.slice(0, 4) === td.slice(0, 4);
+    if (R === 'lastyear') return iso.slice(0, 4) === String(+td.slice(0, 4) - 1);
     return true;
   }
   function filteredPays(sc) {
     const q = ui.pq.trim().toLowerCase();
-    return D.pays.filter(inScope(sc)).filter((p) => (ui.pMethod === 'all' || p.method === ui.pMethod) && (ui.pDir === 'all' || p.dir === ui.pDir) && inRange(p.date || '')
+    return realPays().filter(inScope(sc)).filter((p) => (ui.pMethod === 'all' || p.method === ui.pMethod) && (ui.pDir === 'all' || p.dir === ui.pDir) && inRange(p.date || '')
       && (!ui.pCat || ui.pCat === 'all' || (ui.pCat === '-' ? !p.cat : p.cat === ui.pCat))
-      && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat].join(' ').toLowerCase().includes(q)))
+      && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat, p.cardBank, p.cardLast4, ...invList(p)].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0));
   }
+  function memoRow(p, showScope) {
+    const sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length, open = p.status !== 'applied';
+    return `<div class="row memo ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="Credit memo">📄</span>
+      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'Credit from' : 'Credit to'} ${esc(p.party || '—')}</b><span class="meta">Credit memo${p.memoNo ? ' #' + esc(p.memoNo) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
+      ${ph ? photoThumb(p) : ''}
+      <button type="button" class="mstat ${open ? 'open' : 'applied'}" data-mstat="${esc(p.id)}" title="Tap to mark ${open ? 'applied / used' : 'open'}">${open ? '○ Open' : '✓ Applied'}</button>
+      <b class="amt">${money(p.amount)}</b>
+      <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
+  }
   function payRow(p, showScope) {
+    if (isMemo(p)) return memoRow(p, showScope);
     const m = METHODS[p.method] || METHODS.other, sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length;
     return `<div class="row ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="${m[1]}">${m[0]}</span>
-      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' ' + esc(cardTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
+      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' ' + esc(cardTxt(p)) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
       ${ph ? photoThumb(p) : ''}
       <b class="amt">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b>
       <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
@@ -1055,11 +1082,56 @@
     if (window.Voice) Voice.attach(box);
     restoreFocus(box, keep);
   }
+  /* ---------- CREDIT MEMOS (kept with payments, but never counted as payments) ---------- */
+  function filteredMemos(sc) {
+    const q = (ui.mq || '').trim().toLowerCase();
+    return memoList().filter(inScope(sc)).filter((p) => (!ui.mDir || ui.mDir === 'all' || p.dir === ui.mDir) && (!ui.mStatus || ui.mStatus === 'all' || (p.status || 'open') === ui.mStatus) && inRange(p.date || '', ui.mRange || 'all')
+      && (!q || [p.party, p.memo, p.memoNo, p.amount, p.cat, ...invList(p)].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0));
+  }
+  function memoColumn(sc, split) {
+    const L = filteredMemos(sc), got = L.filter((p) => p.dir === 'in'), gave = L.filter((p) => p.dir !== 'in'), op = (a) => a.filter((p) => p.status !== 'applied');
+    const months = {}; L.forEach((p) => (months[(p.date || '').slice(0, 7)] ||= []).push(p));
+    return `<div class="col">${split ? scopeHead(sc) : ''}
+      <div class="totals${split ? ' narrow' : ''}">
+        <div class="tot in"><span>Credits I received</span><b>${money(sum(got))}</b><em>${money(sum(op(got)))} still open</em></div>
+        <div class="tot out"><span>Credits I issued</span><b>${money(sum(gave))}</b><em>${money(sum(op(gave)))} still open</em></div>
+        <div class="tot"><span>Credit memos</span><b>${L.length}</b><em>${op(L).length} open · ${L.length - op(L).length} applied</em></div>
+      </div>
+      ${L.length ? Object.entries(months).map(([ym, arr]) => `<div class="group"><h4>${new Date(ym + '-15T12:00:00').toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h4>${arr.map((p) => memoRow(p, !sc)).join('')}</div>`).join('')
+        : '<div class="empty">No credit memos here for this period.</div>'}</div>`;
+  }
+  function renderMemos() {
+    const box = $('#view-memo'); if (!box) return;
+    const a0 = document.activeElement, keep = a0 && box.contains(a0) && a0.matches('[data-mq]') ? { v: a0.value, p: a0.selectionStart } : null;
+    const scopes = scopesFor(ui.mMode || 'all'), split = scopes.length > 1, any = scopes.some((sc) => filteredMemos(sc).length);
+    box.innerHTML = `<div class="card" id="memoMain"><div class="tools">
+        <p class="muted small" style="margin:0 0 8px">Credit memos are kept apart from payments — they never change your payment totals or the year report totals.</p>
+        <div class="addrow"><button class="btn btn-primary" type="button" data-new-memo="in">⬇ Credit I received…</button><button class="btn" type="button" data-new-memo="out">⬆ Credit I issued…</button>
+          <input type="search" data-mic placeholder="Search name, memo #, invoice #" value="${esc(ui.mq || '')}" data-mq aria-label="Search credit memos"></div>
+        <div class="filters">${seg('mMode', ui.mMode || 'all', MODES, 'modes')}</div>
+        <div class="filters">
+          <select data-sel="mRange" aria-label="Period">${[['all', 'All time'], ['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['lastyear', 'Last year']].map(([v, l]) => `<option value="${v}"${v === (ui.mRange || 'all') ? ' selected' : ''}>${l}</option>`).join('')}</select>
+          ${seg('mDir', ui.mDir || 'all', [['all', 'Both'], ['in', 'Received'], ['out', 'Issued']])}
+          ${seg('mStatus', ui.mStatus || 'all', [['all', 'Any'], ['open', '○ Open'], ['applied', '✓ Applied']])}
+          ${any ? '<button type="button" class="linklike small" data-mcsv>⬇ Download CSV</button>' : ''}${D.trash.some((t) => t.list === 'pays' && isMemo(t.rec)) ? '<button type="button" class="linklike small" data-go-trash>🗑 Recently deleted</button>' : ''}
+        </div></div>
+      <div class="${split ? 'split' : ''}">${scopes.map((sc) => memoColumn(sc, split)).join('')}</div></div>`;
+    if (window.Voice) Voice.attach(box);
+    if (keep) { const i = $('[data-mq]', box); i.value = keep.v; i.focus(); try { i.setSelectionRange(keep.p, keep.p); } catch (_) { /* ignore */ } }
+  }
+  function memoCsv() {
+    const scope = ui.mMode === 'business' || ui.mMode === 'personal' ? ui.mMode : null;
+    const L = filteredMemos(scope), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = [['Date', 'Received/Issued', 'Credit memo #', 'Invoice(s)', 'Name', 'Amount', 'Status', 'For', 'Category', 'Memo', 'Photos']]
+      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Issued', p.memoNo || '', invList(p).join(', '), p.party || '', +p.amount || 0, p.status === 'applied' ? 'Applied' : 'Open', (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
+    download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-credit-memos-${scope ? scope + '-' : ''}${today()}.csv`);
+  }
   function csv() {
     const scope = ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : null;
     const L = filteredPays(scope), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Date', 'Paid/Received', 'Method', 'Check #', 'Card', 'Name', 'Amount', 'For', 'Category', 'Memo', 'Photos']]
-      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', cardTxt(p), p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
+    const rows = [['Date', 'Paid/Received', 'Method', 'Check #', 'Card', 'Invoice(s)', 'Name', 'Amount', 'For', 'Category', 'Memo', 'Photos']]
+      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', cardTxt(p), invList(p).join(', '), p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
     download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-payments-${scope ? scope + '-' : ''}${today()}.csv`);
   }
   // keep the cursor in a search/add box while the list redraws
@@ -1098,7 +1170,7 @@
     const holBy = {}; holsBetween(gridStart, gridEnd).forEach((h) => (holBy[h.d] ||= []).push(h));
     const gBy = {}; gDays(gridStart, gridEnd).forEach((x) => (gBy[x.d] ||= []).push(x));
     const paysBy = {};
-    if (ui.calPays) D.pays.filter(inScope(sc)).forEach((p) => { if (p.date >= gridStart && p.date <= gridEnd) (paysBy[p.date] ||= []).push(p); });
+    if (ui.calPays) realPays().filter(inScope(sc)).forEach((p) => { if (p.date >= gridStart && p.date <= gridEnd) (paysBy[p.date] ||= []).push(p); });
     const dows = dowNames(ws);
     let cells = '';
     for (let i = 0; i < 42; i++) {
@@ -1162,12 +1234,12 @@
       const words = q.split(/\s+/), hit = (txt) => words.every((w) => txt.toLowerCase().includes(w));
       const T = D.todos.filter((r) => hit([r.title, r.notes, r.cat, (r.steps || []).map((x) => x.t).join(' '), r.bill && r.bill.party, r.due, fmtDue(r), r.special].join(' ')))
         .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9').localeCompare(String(b.due || '9'))).slice(0, 25);
-      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4].join(' ')))
+      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4, p.memoNo, isMemo(p) ? 'credit memo' : '', ...invList(p)].join(' ')))
         .sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
       const H = window.Joy ? holsBetween(today(), addDays(today(), 400)).filter((h) => h.day === 1 && hit(h.name)).slice(0, 4) : [];
       const G = gDays(addDays(today(), -31), addDays(today(), 400)).filter((x) => x.first && hit([x.e.title, x.e.loc, x.e.desc, x.cal].join(' '))).slice(0, 15);
       box.innerHTML = (T.length ? `<h4>🔮 Reminders</h4>${T.map((r) => `<button type="button" class="sitem" data-s-todo="${esc(r.id)}"><span>${r.done ? '✅' : r.special === 'birthday' ? '🎂' : '🔮'}</span><b>${esc(showTitle(r))}</b><em>${esc(fmtDue(r) || 'Anytime')}</em></button>`).join('')}` : '')
-        + (P.length ? `<h4>💵 Payments</h4>${P.map((p) => `<button type="button" class="sitem" data-s-pay="${esc(p.id)}"><span>${(METHODS[p.method] || METHODS.other)[0]}</span><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}${p.checkNo ? ' · #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' · ' + esc(cardTxt(p)) : ''}</b><em>${esc(fmtDate(p.date, true))} · ${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</em></button>`).join('')}` : '')
+        + (P.length ? `<h4>💵 Payments</h4>${P.map((p) => `<button type="button" class="sitem" data-s-pay="${esc(p.id)}"><span>${isMemo(p) ? '📄' : (METHODS[p.method] || METHODS.other)[0]}</span><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}${p.checkNo ? ' · #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' · ' + esc(cardTxt(p)) : ''}</b><em>${esc(fmtDate(p.date, true))} · ${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</em></button>`).join('')}` : '')
         + (G.length ? `<h4>📅 Google Calendar</h4>${G.map((x) => `<button type="button" class="sitem" data-s-g="${esc(x.d)}"><span><i class="gdot" style="background:${esc(x.color)}"></i></span><b>${esc(x.e.title)}</b><em>${esc(fmtDate(x.d, true))}</em></button>`).join('')}` : '')
         + (H.length ? `<h4>🎉 Holidays</h4>${H.map((h) => `<div class="sitem"><span>${h.icon}</span><b>${esc(h.name)}</b><em>${esc(fmtDate(h.d, true))}</em></div>`).join('')}` : '')
         || '<p class="muted">Nothing found.</p>';
@@ -1185,11 +1257,11 @@
 
   /* ---------- YEAR REPORT ---------- */
   function yearData(y, sc) {
-    const L = D.pays.filter((p) => (p.date || '').slice(0, 4) === String(y)).filter(inScope(sc));
+    const L = realPays().filter((p) => (p.date || '').slice(0, 4) === String(y)).filter(inScope(sc)), M = memoList().filter((p) => (p.date || '').slice(0, 4) === String(y)).filter(inScope(sc));
     const out = L.filter((p) => p.dir !== 'in'), inn = L.filter((p) => p.dir === 'in');
     const group = (arr, key) => { const g = {}; arr.forEach((p) => { const k = key(p); g[k] = round2((g[k] || 0) + (+p.amount || 0)); }); return Object.entries(g).sort((a, b) => b[1] - a[1]); };
     const months = [...Array(12)].map((_, i) => { const m = `${y}-${pad(i + 1)}`, x = L.filter((p) => p.date.slice(0, 7) === m); return [new Date(y, i, 15).toLocaleDateString(undefined, { month: 'long' }), sum(x.filter((p) => p.dir !== 'in')), sum(x.filter((p) => p.dir === 'in'))]; });
-    return { L, out, inn, paid: sum(out), got: sum(inn), byCatOut: group(out, (p) => p.cat || 'No category'), byCatIn: group(inn, (p) => p.cat || 'No category'),
+    return { L, M, out, inn, paid: sum(out), got: sum(inn), byCatOut: group(out, (p) => p.cat || 'No category'), byCatIn: group(inn, (p) => p.cat || 'No category'),
       byMethod: group(out, (p) => (METHODS[p.method] || METHODS.other)[1]), byCard: group(out.filter((p) => p.method === 'card'), (p) => cardTxt(p) || 'Credit Card'), byScope: group(out, (p) => (SCOPES[p.scope] || SCOPES.business)[1]), months, checks: out.filter((p) => p.method === 'check').sort((a, b) => (+a.checkNo || 0) - (+b.checkNo || 0) || a.date.localeCompare(b.date)) };
   }
   function reportHTML(y, sc) {
@@ -1201,6 +1273,7 @@
       <div><h3>Paid by method</h3>${t(R.byMethod.map(([k, v]) => [esc(k), money(v)]), ['Method', 'Paid'])}</div>
       ${R.byCard.length ? `<div><h3>Paid by credit card</h3>${t(R.byCard.map(([k, v]) => [esc(k), money(v)]), ['Card', 'Paid'])}</div>` : ''}
       ${sc ? '' : `<div><h3>Business / personal</h3>${t(R.byScope.map(([k, v]) => [esc(k), money(v)]), ['For', 'Paid'])}</div>`}</div>
+      ${R.M.length ? `<h3>Credit memos (${R.M.length}) <span class="muted small">— not counted as payments</span></h3>${t(R.M.sort((a, b) => a.date.localeCompare(b.date)).map((p) => [esc(fmtDate(p.date, true)) + (p.memoNo ? ' · #' + esc(p.memoNo) : ''), esc((p.dir === 'in' ? 'From ' : 'To ') + (p.party || '—')), esc(invList(p).join(', ')), p.status === 'applied' ? 'Applied' : 'Open', money(p.amount)]), ['Credit memo', 'Who', 'Invoices', 'Status', 'Amount'])}` : ''}
       <h3>By month</h3>${t(R.months.filter((m) => m[1] || m[2]).map((m) => [m[0], money(m[1]), money(m[2]), money(round2(m[2] - m[1]))]), ['Month', 'Paid', 'Received', 'Net'])}
       <h3>Checks written (${R.checks.length})</h3>${t(R.checks.map((p) => [esc(p.checkNo ? '#' + p.checkNo : '—') + ' · ' + esc(fmtDate(p.date, true)), esc(p.party || ''), esc(p.cat || ''), money(p.amount)]), ['Check', 'To', 'Category', 'Amount'])}</div>`;
   }
@@ -1454,7 +1527,7 @@
   const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} day${Math.round(m / 1440) === 1 ? '' : 's'} ago`; };
   function trashCard() {
     const L = [...D.trash].sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
-    const label = (t) => t.list === 'pays' ? `💵 ${t.rec.dir === 'in' ? 'From' : 'To'} ${esc(t.rec.party || '—')} · ${money(t.rec.amount)} · ${esc(fmtDate(t.rec.date || today(), true))}` : `${t.rec.done ? '✅' : '🔮'} ${esc(showTitle(t.rec))}${t.rec.due ? ' · ' + esc(fmtDate(t.rec.due, true)) : ''}`;
+    const label = (t) => t.list === 'pays' ? `${isMemo(t.rec) ? '📄 Credit memo' : '💵'} ${t.rec.dir === 'in' ? 'From' : 'To'} ${esc(t.rec.party || '—')} · ${money(t.rec.amount)} · ${esc(fmtDate(t.rec.date || today(), true))}` : `${t.rec.done ? '✅' : '🔮'} ${esc(showTitle(t.rec))}${t.rec.due ? ' · ' + esc(fmtDate(t.rec.due, true)) : ''}`;
     return `<h3>🗑 Recently deleted</h3><p class="muted small">Deleted reminders and payments stay here for ${TRASH_DAYS} days on all your devices, then they’re gone for good.</p>
       ${L.length ? `<div class="set-row" style="margin-bottom:8px"><button type="button" class="btn btn-sm btn-primary" data-trash-all>↩ Restore all (${L.length})</button><button type="button" class="btn btn-sm btn-danger" data-trash-empty>Delete all for good</button></div>
         ${limited('trash', L, 20, (t) => `<div class="mini trash-row"><span class="t">${label(t)}</span><em>${esc(ago(t.deletedAt))}</em><button type="button" class="btn btn-sm" data-trash-restore="${esc(t.id)}">↩ Restore</button><button type="button" class="ic x" data-trash-purge="${esc(t.id)}" title="Delete for good" aria-label="Delete for good">✕</button></div>`)}`
@@ -1631,7 +1704,7 @@
       if (t.closest('#lock')) return;
       if ((b = t.closest('[data-done]'))) { toggleDone(b.dataset.done); return; }
       if ((b = t.closest('[data-del]'))) { const r = D.todos.find((x) => x.id === b.dataset.del); if (r) remove('todos', r, 'Reminder'); return; }
-      if ((b = t.closest('[data-pdel]'))) { const r = D.pays.find((x) => x.id === b.dataset.pdel); if (r) remove('pays', r, 'Payment'); return; }
+      if ((b = t.closest('[data-pdel]'))) { const r = D.pays.find((x) => x.id === b.dataset.pdel); if (r) remove('pays', r, isMemo(r) ? 'Credit memo' : 'Payment'); return; }
       if ((b = t.closest('[data-edit]'))) { const r = D.todos.find((x) => x.id === b.dataset.edit); if (r) todoDialog(r); return; }
       if ((b = t.closest('[data-pedit]'))) { const r = D.pays.find((x) => x.id === b.dataset.pedit); if (r) payDialog(r); return; }
       if ((b = t.closest('[data-new-pay]'))) { payDialog(null, b.dataset.newPay === 'in' ? 'in' : 'out', ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : undefined); return; }
@@ -1681,6 +1754,9 @@
       if ((b = t.closest('[data-cal-add]'))) { if (b.dataset.calAdd === 'pay') payDialog(null, 'out', undefined, ui.calSel); else todoDialog(null, { due: ui.calSel }); return; }
       if ((b = t.closest('[data-go]'))) { show(b.dataset.go); return; }
       if (t.closest('[data-csv]')) { csv(); return; }
+      if (t.closest('[data-mcsv]')) { memoCsv(); return; }
+      if ((b = t.closest('[data-new-memo]'))) { payDialog(null, b.dataset.newMemo === 'out' ? 'out' : 'in', ui.mMode === 'business' || ui.mMode === 'personal' ? ui.mMode : undefined, undefined, false, { type: 'memo', method: '', status: 'open' }); return; }
+      if ((b = t.closest('[data-mstat]'))) { const r = D.pays.find((x) => x.id === b.dataset.mstat); if (r) { upsert('pays', { ...clone(r), status: r.status === 'applied' ? 'open' : 'applied' }); refresh(); } return; }
       if (t.closest('[data-lock]')) { showLock(true); return; }
       if ((b = t.closest('[data-shake]'))) {
         b.classList.remove('shake', 'flare'); void b.offsetWidth; b.classList.add('shake', 'flare');
@@ -1739,7 +1815,7 @@
       const h = $('#view-home'); if (KEY && h) { delete h.dataset.sig; if (currentView() === 'home') renderHome(); }
     }, 300));
     document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-done-box]')) { ui.doneOpen = e.target.open; saveUi(); } }, true);
-    document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } });
+    document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-mq]')) { ui.mq = e.target.value; saveUi(); refresh(); } });
     // the date changes at midnight — redraw if the app stays open
     let day = today(); setInterval(() => { if (today() !== day) { day = today(); refresh(); } }, 60000);
     showLock();
