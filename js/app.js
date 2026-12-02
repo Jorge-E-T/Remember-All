@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.02c';
+  const APP_VERSION = '2026.12.02d';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -489,11 +489,67 @@
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
     return new Blob([u8], { type: r.mime || 'application/octet-stream' });
   }
-  function openFile(id) {
+  function openFile(id) { viewAtts([id]); }
+  function openFileRaw(id) {
     const r = D.photos[id]; if (!r) { toast('That file hasn’t arrived on this device yet.', 'err'); return; }
     const b = fileBlob(id); if (!b) { toast('That file is still arriving on this device — try again in a moment.', 'err'); return; }
     if (/^application\/pdf$|^text\/plain$/.test(r.mime || '')) { const u = URL.createObjectURL(b), w = window.open(u, '_blank'); setTimeout(() => URL.revokeObjectURL(u), 60000); if (w) return; }
     download(b, r.name || 'file');
+  }
+  /* ---------- ATTACHMENT VIEWER: see a picture, PDF, Word, Excel or text file inside the app — or download it ---------- */
+  const loadLib = (src, name) => (window[name] ? Promise.resolve(window[name]) : new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = () => (window[name] ? res(window[name]) : rej(new Error('viewer missing'))); s.onerror = () => rej(new Error('The viewer couldn’t load — check your internet and try again.')); document.head.appendChild(s); }));
+  const extOf = (n) => (String(n || '').split('.').pop() || '').toLowerCase();
+  const dataUrlBlob = (d, type) => { const b = atob(d.slice(d.indexOf(',') + 1)), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new Blob([u], { type: type || (d.slice(5, d.indexOf(';')) || 'application/octet-stream') }); };
+  // an attachment, saved (id) or still in an open dialog ({rec})
+  function attItem(idOrRec, i) {
+    const r = typeof idOrRec === 'string' ? D.photos[idOrRec] : idOrRec; if (!r) return null;
+    const pic = !r.file;
+    return { pic, name: pic ? `Picture ${i + 1}.jpg` : r.name || 'file', mime: pic ? 'image/jpeg' : r.mime, size: r.size, data: pic ? r.data : null,
+      blob: () => (pic ? dataUrlBlob(r.data, 'image/jpeg') : r.parts ? fileBlob(r.id) : r.data ? dataUrlBlob(r.data, r.mime) : null) };
+  }
+  function viewAtts(list, start = 0) {
+    const items = list.map(attItem).filter(Boolean); if (!items.length) { toast('That hasn’t arrived on this device yet.', 'err'); return; }
+    let i = Math.min(start, items.length - 1), url = null;
+    const ov = document.createElement('div'); ov.className = 'viewer'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+    ov.innerHTML = `<div class="v-bar"><button type="button" class="v-btn" data-v-prev aria-label="Previous">‹</button><span class="v-name"></span><button type="button" class="v-btn" data-v-next aria-label="Next">›</button>
+      <span class="v-sp"></span><button type="button" class="v-btn v-pill" data-v-tab title="Open in a new browser tab">↗ New tab</button><button type="button" class="v-btn v-pill" data-v-dl>⬇ Download</button><button type="button" class="v-btn" data-v-close aria-label="Close">✕</button></div>
+      <div class="v-body"></div>`;
+    document.body.appendChild(ov);
+    const body = ov.querySelector('.v-body');
+    const close = () => { if (url) URL.revokeObjectURL(url); ov.remove(); document.removeEventListener('keydown', onKey, true); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } else if (e.key === 'ArrowRight' && items.length > 1) { i = (i + 1) % items.length; paint(); } else if (e.key === 'ArrowLeft' && items.length > 1) { i = (i - 1 + items.length) % items.length; paint(); } };
+    document.addEventListener('keydown', onKey, true);
+    const cant = (it, why) => `<div class="v-cant"><div class="v-big">${fileIcon(it.name)}</div><b>${esc(it.name)}</b><p class="muted">${why}</p><button type="button" class="btn btn-primary" data-v-dl>⬇ Download to open it</button></div>`;
+    const paint = async () => {
+      const it = items[i]; if (url) { URL.revokeObjectURL(url); url = null; }
+      ov.querySelector('.v-name').textContent = `${it.name}${items.length > 1 ? `  (${i + 1} of ${items.length})` : ''}`;
+      $$('[data-v-prev],[data-v-next]', ov).forEach((b) => b.classList.toggle('hidden', items.length < 2));
+      const blob = it.blob(); if (!blob) { body.innerHTML = cant(it, 'This file is still arriving on this device — try again in a moment.'); return; }
+      const x = extOf(it.name), mime = it.mime || blob.type || '';
+      ov.querySelector('[data-v-tab]').classList.toggle('hidden', !(it.pic || /pdf|^text\//.test(mime) || x === 'pdf' || x === 'txt'));
+      body.innerHTML = '<p class="muted v-wait">Opening…</p>';
+      try {
+        if (it.pic || /^image\/(png|jpe?g|gif|webp|bmp|svg\+xml)$/.test(mime)) { url = URL.createObjectURL(blob); body.innerHTML = `<img class="v-img" src="${url}" alt="${esc(it.name)}">`; }
+        else if (x === 'pdf' || mime === 'application/pdf') { url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })); body.innerHTML = `<iframe class="v-frame" src="${url}" title="${esc(it.name)}"></iframe><p class="muted small v-tip">If the PDF doesn’t show, use ↗ New tab or ⬇ Download.</p>`; }
+        else if (x === 'docx') { const m = await loadLib('lib/viewers/mammoth.browser.min.js', 'mammoth'); const r = await m.convertToHtml({ arrayBuffer: await blob.arrayBuffer() }); body.innerHTML = `<article class="v-doc">${r.value || '<p class="muted">(This document is empty.)</p>'}</article>`; $$('.v-doc a', body).forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; }); $$('.v-doc script', body).forEach((s) => s.remove()); }
+        else if (/^(xlsx|xlsm|xls|ods|csv|tsv)$/.test(x)) {
+          const XL = await loadLib('lib/viewers/xlsx.full.min.js', 'XLSX'); const wb = XL.read(new Uint8Array(await blob.arrayBuffer()), { type: 'array' });
+          const tabs = wb.SheetNames; let s = 0;
+          const show = () => { body.innerHTML = `${tabs.length > 1 ? `<div class="v-tabs">${tabs.map((n, k) => `<button type="button" class="bullet${k === s ? ' on' : ''}" data-v-sheet="${k}">${esc(n)}</button>`).join('')}</div>` : ''}<div class="v-sheet">${XL.utils.sheet_to_html(wb.Sheets[tabs[s]], { editable: false })}</div>`; $$('.v-sheet script', body).forEach((z) => z.remove()); };
+          body.onclick = (e) => { const b = e.target.closest('[data-v-sheet]'); if (b) { s = +b.dataset.vSheet; show(); } };
+          show();
+        } else if (/^text\//.test(mime) || /^(txt|md|json|log|xml|html?)$/.test(x)) { const t = await blob.text(); body.innerHTML = `<pre class="v-text"></pre>`; body.querySelector('pre').textContent = t.slice(0, 400000); }
+        else body.innerHTML = cant(it, x === 'doc' ? 'Older Word files (.doc) can’t be shown inside the app.' : /^pptx?$/.test(x) ? 'PowerPoint files can’t be shown inside the app.' : 'This kind of file can’t be shown inside the app.');
+      } catch (err) { body.innerHTML = cant(it, esc(err.message || 'This file couldn’t be shown.')); }
+    };
+    ov.addEventListener('click', (e) => {
+      if (e.target === ov || e.target.closest('[data-v-close]')) { close(); return; }
+      if (e.target.closest('[data-v-prev]')) { i = (i - 1 + items.length) % items.length; paint(); return; }
+      if (e.target.closest('[data-v-next]')) { i = (i + 1) % items.length; paint(); return; }
+      if (e.target.closest('[data-v-dl]')) { const it = items[i], b = it.blob(); if (b) download(b, it.name); else toast('Still arriving — try again in a moment.', 'err'); return; }
+      if (e.target.closest('[data-v-tab]')) { const it = items[i], b = it.blob(); if (!b) return; const u = URL.createObjectURL(extOf(it.name) === 'pdf' ? new Blob([b], { type: 'application/pdf' }) : b); window.open(u, '_blank'); setTimeout(() => URL.revokeObjectURL(u), 120000); }
+    });
+    paint();
   }
   // the drop area used in payment, credit memo and note dialogs
   function attachBox(host, ids, label) {
@@ -507,8 +563,8 @@
       list.innerHTML = items.map((it, i) => {
         const r = recOf(it);
         if (!r) return `<span class="att-file muted"><span>⏳</span><b>Still arriving…</b><button type="button" class="x" data-att-del="${i}" aria-label="Remove">✕</button></span>`;
-        if (r.file) return `<span class="att-file"><button type="button" class="linklike" data-att-open="${i}" title="Open">${fileIcon(r.name)} <b>${esc(r.name)}</b></button><em>${kb(r.size || 0)}</em><button type="button" class="x" data-att-del="${i}" aria-label="Remove ${esc(r.name)}">✕</button></span>`;
-        return `<span class="ph-t"><img src="${r.data}" alt="Picture ${i + 1}"><button type="button" class="x" data-att-del="${i}" aria-label="Remove picture">✕</button></span>`;
+        if (r.file) return `<span class="att-file"><button type="button" class="linklike" data-att-open="${i}" title="View">${fileIcon(r.name)} <b>${esc(r.name)}</b></button><em>${kb(r.size || 0)}</em><button type="button" class="att-mini" data-att-open="${i}" title="View" aria-label="View ${esc(r.name)}">👁</button><button type="button" class="att-mini" data-att-dl="${i}" title="Download" aria-label="Download ${esc(r.name)}">⬇</button><button type="button" class="x" data-att-del="${i}" aria-label="Remove ${esc(r.name)}">✕</button></span>`;
+        return `<span class="ph-t"><img src="${r.data}" alt="Picture ${i + 1}" data-att-open="${i}" title="View"><button type="button" class="x" data-att-del="${i}" aria-label="Remove picture">✕</button></span>`;
       }).join('');
       btn.disabled = !!busy; btn.textContent = busy ? '⏳ Adding…' : '📎 ' + label;
     };
@@ -527,7 +583,8 @@
     };
     host.addEventListener('click', (e) => {
       const d = e.target.closest('[data-att-del]'); if (d) { items.splice(+d.dataset.attDel, 1); paint(); return; }
-      const o = e.target.closest('[data-att-open]'); if (o) { const it = items[+o.dataset.attOpen], r = recOf(it); if (it.rec) { const u8 = Uint8Array.from(atob(r.data.slice(r.data.indexOf(',') + 1)), (c) => c.charCodeAt(0)); download(new Blob([u8], { type: r.mime }), r.name); } else openFile(it.id); return; }
+      const o = e.target.closest('[data-att-open]'); if (o) { const k = +o.dataset.attOpen, L = items.map((it) => (it.rec ? it.rec : it.id)).filter((x) => typeof x !== 'string' || D.photos[x]); viewAtts(L, Math.max(0, L.indexOf(items[k].rec || items[k].id))); return; }
+      const dl = e.target.closest('[data-att-dl]'); if (dl) { const it = attItem(items[+dl.dataset.attDl].rec || items[+dl.dataset.attDl].id, +dl.dataset.attDl), b = it && it.blob(); if (b) download(b, it.name); else toast('Still arriving — try again in a moment.', 'err'); return; }
       if (e.target.closest('[data-att-add]')) {
         const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true;
         inp.onchange = () => add(inp.files);
@@ -1004,7 +1061,7 @@
   }
   const photoThumb = (p, cls = 'ph-mini') => {
     const all = p.photos || [], ids = all.filter((x) => D.photos[x] && !D.photos[x].file), nf = all.filter((x) => D.photos[x] && D.photos[x].file);
-    const fileBtn = nf.length ? `<button type="button" class="ic att-ic" data-photos="${esc(p.id)}" title="${esc(nf.map((x) => D.photos[x].name).join(', '))}" aria-label="Open attached documents">${nf.length === 1 ? fileIcon(D.photos[nf[0]].name) : '📎'}${nf.length > 1 ? `<i>${nf.length}</i>` : ''}</button>` : '';
+    const fileBtn = nf.length ? `<button type="button" class="ic att-ic" data-photos="${esc(p.id)}" title="${esc(nf.map((x) => D.photos[x].name).join(', '))}" aria-label="Open attached documents">${nf.length === 1 ? fileIcon(D.photos[nf[0]].name) + ' <span class="att-n">' + esc(D.photos[nf[0]].name.length > 22 ? D.photos[nf[0]].name.slice(0, 20) + '…' : D.photos[nf[0]].name) + '</span>' : '📎 <span class="att-n">' + nf.length + ' files</span>'}</button>` : '';
     if (!ids.length || !showCfg().thumbs) return fileBtn || (all.length ? `<button type="button" class="ic" data-photos="${esc(p.id)}" title="See attachments" aria-label="See attachments">📎</button>` : '');
     return fileBtn +  `<button type="button" class="${cls}" data-photos="${esc(p.id)}" title="See photo${ids.length > 1 ? 's' : ''}" aria-label="See photo of this payment"><img src="${D.photos[ids[0]].data}" alt="" loading="lazy">${ids.length > 1 ? `<i>${ids.length}</i>` : ''}</button>`;
   };
@@ -1212,6 +1269,12 @@
     const first = (n.text || '').split('\n')[0].trim();
     return first || noteFields(n).map((f) => fieldVal(f, (n.vals || {})[f.k])).filter(Boolean).join(' · ') || 'Note';
   }
+  // one short line about a note: its sections, then the start of its text
+  function noteBrief(n, max = 140) {
+    const parts = noteFields(n).map((f) => { const v = fieldVal(f, (n.vals || {})[f.k]); return v ? `${f.label} ${v}` : ''; }).filter(Boolean);
+    const t = (n.text || '').replace(/\s+/g, ' ').trim(), out = [parts.join(' · '), t].filter(Boolean).join(' — ') || ((n.photos || []).length ? '📎 attachment' : 'Note');
+    return out.length > max ? out.slice(0, max - 1) + '…' : out;
+  }
   const noteSort = (a, b) => (isDone(a) ? 1 : 0) - (isDone(b) ? 1 : 0) || (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0);
   const nClosed = () => (ui.nClosed ||= {});
   const nOpenCards = () => (ui.nOpenCards ||= {});
@@ -1253,8 +1316,10 @@
     const count = !items.length ? 'No notes yet' : st ? (op.length ? `${op.length} open` : `All ${statusWord(sec).toLowerCase()}`) + (op.length && items.length > op.length ? ` · ${items.length - op.length} ${statusWord(sec).toLowerCase()}` : '') : `${items.length} note${items.length === 1 ? '' : 's'}`;
     const infoLines = g ? infoF.map((f) => { const v = valHtml(f, info[f.k]); return v ? `<div class="nline${f.type === 'long' ? ' long' : ''}"><span class="nlab">${esc(f.label)}</span><span class="nval">${v}</span></div>` : ''; }).join('') : '';
     return `<details class="ncard" data-ncol="${esc(key)}" style="--h:${hue(name)}" ${open ? 'open' : ''}>
-      <summary><span class="nav" aria-hidden="true">${g ? esc(initials(name)) : '·'}</span>
-        <span class="nsum"><b class="nname">${esc(name)}</b><span class="nbrief">${count}${tot ? ` · <b>${tot}</b>` : ''}</span>${infoBrief ? `<span class="ninfo-b">${esc(infoBrief)}</span>` : ''}${latest ? `<span class="nlast">${esc(noteHead(latest).slice(0, 90))} · ${esc(shortDate(latest.updatedAt || latest.createdAt))}</span>` : ''}</span>
+      <summary>
+        <span class="nsum"><span class="nname-row"><b class="nbadge${g ? '' : ' none'}">${esc(name)}</b>${items.length ? `<i class="ncount">${count}</i>` : ''}</span>${infoBrief ? `<span class="ninfo-b">${esc(infoBrief)}</span>` : ''}
+          ${items.length ? `<span class="nprev">${[...items].sort(noteSort).slice(0, 3).map((n) => `<span class="nprev-l${isDone(n) ? ' done' : ''}">${esc(noteBrief(n))}</span>`).join('')}${items.length > 3 ? `<span class="nprev-more">+${items.length - 3} more</span>` : ''}</span>` : '<span class="nprev-more">No notes yet</span>'}
+          ${tot ? `<span class="ntot">${tot}</span>` : ''}</span>
         <button type="button" class="nplus" data-nnew="${esc(sec.id)}" data-grp="${esc(gid)}" title="Add a note to ${esc(name)}" aria-label="Add a note to ${esc(name)}">＋</button><span class="nchev" aria-hidden="true"></span></summary>
       <div class="nbody">
         ${g && (infoF.length || infoLines) ? `<div class="ninfo">${infoLines ? `<div class="nlines">${infoLines}</div>` : `<span class="muted small">No ${esc(cardWord(sec).toLowerCase())} info yet.</span>`}<button type="button" class="nact" data-ncard-edit="${esc(gid)}">✎ ${esc(cardWord(sec))} info</button></div>` : g ? `<div class="ninfo slim"><button type="button" class="nact" data-ncard-edit="${esc(gid)}">✎ Rename or add ${esc(cardWord(sec).toLowerCase())} info</button></div>` : ''}
@@ -1280,7 +1345,11 @@
       const op = nItems(sec.id).filter((n) => !st || !n.resolved), tot = amountTotals(sec.fields || [], op);
       return `<details class="card nsec" data-ncol="s:${esc(sec.id)}" style="--tc:${esc(sec.color || N_COLORS[0])}" ${C['s:' + sec.id] && !q ? '' : 'open'}><summary>
           <span class="nsec-ic" aria-hidden="true">${esc(sec.icon || '📝')}</span>
-          <span class="nsec-t"><h3>${esc(sec.name)}</h3><span class="nbrief">${grps.length} ${esc(grps.length === 1 ? one(lbl).toLowerCase() : lbl.toLowerCase())} · ${op.length} ${st ? 'open ' : ''}note${op.length === 1 ? '' : 's'}${tot ? ` · ${tot}` : ''}</span></span>
+          <span class="nsec-t"><h3>${esc(sec.name)}</h3>${tot ? `<span class="nbrief">${tot}</span>` : ''}
+            <span class="nsec-prev">${(() => {
+              const rows = [...grps.map((g) => [g, nItems(sec.id, g.id)]), [null, nItems(sec.id, '')]].filter(([g, L]) => g || L.length).map(([g, L]) => { const top = [...L].sort(noteSort)[0]; return `<span class="nsec-pl"><b>${esc(g ? g.name : 'No ' + cardWord(sec).toLowerCase())}</b>${top ? ' — ' + esc(noteBrief(top, 110)) + (L.length > 1 ? ` <i>+${L.length - 1}</i>` : '') : ' <i>no notes yet</i>'}</span>`; });
+              return rows.length ? rows.slice(0, 6).join('') + (rows.length > 6 ? `<span class="nsec-pl"><i>+${rows.length - 6} more ${esc(lbl.toLowerCase())}</i></span>` : '') : `<span class="nsec-pl"><i>Empty — tap ＋ Note to start.</i></span>`;
+            })()}</span></span>
           <span class="nsec-acts"><button type="button" class="btn btn-sm btn-primary" data-nnew="${esc(sec.id)}" data-grp="">＋ Note</button><button type="button" class="btn btn-sm" data-ngrp-add="${esc(sec.id)}">＋ ${esc(one(lbl))}</button><button type="button" class="btn btn-sm" data-nsec-edit="${esc(sec.id)}" title="Edit this title" aria-label="Edit this title">✏️</button></span></summary>
         <div class="ncards ${sec.view === 'grid' ? 'grid' : 'list'}">${cards || `<p class="muted">No ${esc(lbl.toLowerCase())} yet — tap ＋ ${esc(one(lbl))}.</p>`}</div></details>`;
     }).join('');
@@ -1359,7 +1428,8 @@
     const st = { icon: sec.icon || '📝', color: sec.color || N_COLORS[0], view: sec.view || 'list', sort: sec.sort || 'az', status: !!sec.status };
     body.innerHTML = `${rec ? '' : `<div class="field"><span>Start from</span><div class="ntpls">${Object.entries(N_TEMPLATES).map(([k, t]) => `<button type="button" class="ntpl${k === 'blank' ? ' on' : ''}" data-tpl="${k}"><b>${t.icon} ${esc(t.label)}</b><small>${esc(t.hint)}</small></button>`).join('')}</div></div>`}
       <div class="form-grid"><label class="field"><span>Title *</span><input name="sname" data-mic value="${esc(sec.name)}" placeholder="e.g. Discrepancies, House projects, Gift ideas…"></label>
-        <label class="field"><span>The cards in it are…</span><input name="glabel" value="${esc(sec.groupLabel || '')}" placeholder="e.g. Companies, People, Rooms, Topics" list="dlCardWords"></label></div>
+        <label class="field"><span>You keep notes about… <small class="muted">(each one gets its own card)</small></span><input name="glabel" value="${esc(sec.groupLabel || '')}" placeholder="e.g. Companies, People, Rooms, Topics" list="dlCardWords"></label></div>
+      <p class="muted small" style="margin:-4px 0 10px">Cards are the <b>things</b> you write about (a company, a person, a room). Details like Amount or Invoice # are <b>sections</b> — set them further down.</p>
       <datalist id="dlCardWords">${['Companies', 'People', 'Topics', 'Rooms', 'Projects', 'Places', 'Customers', 'Vendors', 'Cards'].map((x) => `<option value="${x}">`).join('')}</datalist>
       <div class="field"><span>Icon & color</span><div class="nicons">${N_ICONS.map((i) => `<button type="button" class="nicon" data-icon="${i}">${i}</button>`).join('')}</div>
         <div class="ncolors">${N_COLORS.map((c) => `<button type="button" class="ncolor" data-color="${c}" style="background:${c}" aria-label="Color ${c}"></button>`).join('')}</div></div>
@@ -2148,7 +2218,7 @@
       if (t.closest('[data-new-todo]')) { todoDialog(null); return; }
       if ((b = t.closest('[data-star]'))) { const r = D.todos.find((x) => x.id === b.dataset.star); if (r) upsert('todos', { ...clone(r), star: !r.star }); return; }
       if ((b = t.closest('[data-snooze]'))) { snoozeDialog(b.dataset.snooze); return; }
-      if ((b = t.closest('[data-photos]'))) { const r = D.pays.find((x) => x.id === b.dataset.photos) || D.notes.find((x) => x.id === b.dataset.photos); if (r) { const fs = (r.photos || []).filter((x) => D.photos[x]); if (fs.length === 1 && D.photos[fs[0]].file) openFile(fs[0]); else viewPhotos(r.photos || []); } return; }
+      if ((b = t.closest('[data-photos]'))) { const r = D.pays.find((x) => x.id === b.dataset.photos) || D.notes.find((x) => x.id === b.dataset.photos); if (r) viewAtts((r.photos || []).filter((x) => D.photos[x])); return; }
       if ((b = t.closest('[data-att-file]'))) { openFile(b.dataset.attFile); return; }
       if (t.closest('[data-new-bill]')) { todoDialog(null, { bill: { amount: '', method: 'check', party: '' }, repeat: 'monthly', due: today(), lead: 3 }); return; }
       if ((b = t.closest('[data-new-bday]'))) { todoDialog(null, { special: b.dataset.newBday, scope: 'personal', lead: 3 }); return; }
