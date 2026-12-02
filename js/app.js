@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.02h';
+  const APP_VERSION = '2026.12.02i';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -698,6 +698,7 @@
       <div class="form-grid" style="margin-top:8px"><label class="field"><span>Amount</span><input name="bAmount" inputmode="decimal" placeholder="0.00" value="${esc(bill.amount)}"></label>
       <label class="field"><span>Paid by</span><select name="bMethod">${opt(METHODS, bill.method)}</select></label>
       <label class="field span-2"><span>Pay to</span><input name="bParty" data-mic placeholder="Person or company" value="${esc(bill.party)}"></label></div></details>
+    <div class="field" data-att data-bf="att"></div>
     <p class="err small" data-err></p>`;
     const F = (n) => body.querySelector(`[name="${n}"]`);
     const paintKind = () => {
@@ -711,6 +712,7 @@
       if (sp && F('lead').value === '0' && !rec) F('lead').value = '3';
     };
     F('special').addEventListener('change', paintKind); paintKind(); bfApply(body, 'todo');
+    const att = attachBox(body.querySelector('[data-att]'), r.photos, 'Add a picture or document');
     const se = body.querySelector('.steps-edit');
     const paintSteps = () => { se.innerHTML = steps.map((x, i) => `<div class="step-e"><input type="checkbox" data-si="${i}" ${x.done ? 'checked' : ''}><input data-st="${i}" value="${esc(x.t)}"><button type="button" class="x" data-sd="${i}" aria-label="Remove step">✕</button></div>`).join(''); };
     paintSteps();
@@ -745,7 +747,8 @@
         if (F('isBill').checked && !sp && num(F('bAmount').value) === null && F('bAmount').value.trim()) { er.textContent = 'The bill amount isn’t a number.'; return false; }
         return true;
       } }] });
-    if (!ok) return;
+    if (!ok) { att.cleanup(); return; }
+    r.photos = await att.save(r.id);
     const f = (n) => F(n).value, sp = f('special');
     Object.assign(r, { title: f('title').trim(), special: sp, due: f('due'), end: !sp && f('due') && f('end') > f('due') ? f('end') : '', time: f('due') ? f('time') : '', scope: f('scope'),
       repeat: sp ? 'yearly' : f('repeat'), notes: f('notes').trim(), phone: f('phone').trim(), address: f('address').trim(), cx: cxRead(body, 'todo', r.cx), lead: +f('lead') || 0, cat: f('cat') === '__new' ? '' : f('cat'), star: F('star').checked,
@@ -1119,7 +1122,7 @@
       <button type="button" class="check${r.bill && !r.done ? ' bill' : ''}" data-done="${esc(r.id)}" aria-label="${r.done ? 'Mark not done' : r.bill ? 'Pay this bill' : 'Mark done'}" title="${r.bill && !r.done ? 'Pay this bill' : r.done ? 'Mark not done' : 'Done'}">${r.done ? '✓' : r.bill ? '$' : ''}</button>
       <div class="main"><b data-edit="${esc(r.id)}">${esc(showTitle(r))}</b><span class="meta" data-edit="${esc(r.id)}">${meta}</span>${r.notes ? `<span class="notes" data-edit="${esc(r.id)}">${esc(r.notes)}</span>` : ''}
         ${steps.length && !r.done ? `<span class="steps">${steps.map((x, i) => `<label class="step${x.done ? ' ok' : ''}"><input type="checkbox" data-step="${esc(r.id)}|${i}" ${x.done ? 'checked' : ''}> ${esc(x.t)}</label>`).join('')}</span>` : ''}</div>
-      <span class="row-btns">${contactBtns(r)}<button type="button" class="ic star${r.star ? ' on' : ''}" data-star="${esc(r.id)}" title="${r.star ? 'Not important' : 'Important'}" aria-label="Important">${r.star ? '★' : '☆'}</button>
+      <span class="row-btns">${(r.photos || []).length ? photoThumb(r) : ''}${contactBtns(r)}<button type="button" class="ic star${r.star ? ' on' : ''}" data-star="${esc(r.id)}" title="${r.star ? 'Not important' : 'Important'}" aria-label="Important">${r.star ? '★' : '☆'}</button>
       ${!r.done && !r.special ? `<button type="button" class="ic" data-snooze="${esc(r.id)}" title="Snooze" aria-label="Snooze">⏰</button>` : ''}
       <button type="button" class="ic x" data-del="${esc(r.id)}" title="Delete" aria-label="Delete">✕</button></span></div>`;
   }
@@ -1622,7 +1625,7 @@
           ${vLine('Phone', r.phone ? phoneHtml(r.phone) : '')}${vLine('Address', addrHtml(r.address))}${cxLines('todo', r)}
           ${vLine('Category', esc(r.cat || ''))}${vLine('For', `${sc[0]} ${sc[1]}`)}${r.done && r.doneAt ? vLine('Finished', esc(shortDate(r.doneAt))) : ''}</div>
         ${steps.length ? `<div class="vsteps">${steps.map((x, i) => `<label class="step${x.done ? ' ok' : ''}"><input type="checkbox" data-vstep="${i}" ${x.done ? 'checked' : ''}> ${esc(x.t)}</label>`).join('')}</div>` : ''}
-        ${vText(r.notes)}`;
+        ${vText(r.notes)}${vAtts(r)}`;
     }
     if (kind === 'pay' || kind === 'memo') {
       const memo = isMemo(r), notes = linkedNotes(r.id);
@@ -1691,7 +1694,7 @@
   const cxDefs = (area) => (((D.cfg && D.cfg.fields) || {})[area] || []);
   const bfHidden = (area) => (((D.cfg && D.cfg.hideBf) || {})[area] || []);
   const BUILTIN = {
-    todo: [['repeat', 'Repeats'], ['lead', 'Remind me'], ['cat', 'Category'], ['star', 'Important'], ['phone', 'Phone'], ['address', 'Address'], ['notes', 'Notes'], ['steps', 'Checklist'], ['bill', 'It’s a bill']],
+    todo: [['repeat', 'Repeats'], ['lead', 'Remind me'], ['cat', 'Category'], ['star', 'Important'], ['phone', 'Phone'], ['address', 'Address'], ['notes', 'Notes'], ['steps', 'Checklist'], ['bill', 'It’s a bill'], ['att', 'Pictures & documents']],
     pay: [['inv', 'Invoice #'], ['cat', 'Category'], ['memo', 'Memo'], ['phone', 'Phone'], ['address', 'Address'], ['att', 'Pictures & documents']],
     memo: [['memoNo', 'Credit memo #'], ['inv', 'Invoice #'], ['cat', 'Category'], ['memo', 'Memo'], ['phone', 'Phone'], ['address', 'Address'], ['att', 'Pictures & documents']],
   };
@@ -2469,7 +2472,7 @@
       if (t.closest('[data-new-todo]')) { todoDialog(null); return; }
       if ((b = t.closest('[data-star]'))) { const r = D.todos.find((x) => x.id === b.dataset.star); if (r) upsert('todos', { ...clone(r), star: !r.star }); return; }
       if ((b = t.closest('[data-snooze]'))) { snoozeDialog(b.dataset.snooze); return; }
-      if ((b = t.closest('[data-photos]'))) { const r = D.pays.find((x) => x.id === b.dataset.photos) || D.notes.find((x) => x.id === b.dataset.photos); if (r) viewAtts((r.photos || []).filter((x) => D.photos[x])); return; }
+      if ((b = t.closest('[data-photos]'))) { const r = D.pays.find((x) => x.id === b.dataset.photos) || D.notes.find((x) => x.id === b.dataset.photos) || D.todos.find((x) => x.id === b.dataset.photos); if (r) viewAtts((r.photos || []).filter((x) => D.photos[x])); return; }
       if ((b = t.closest('[data-att-file]'))) { openFile(b.dataset.attFile); return; }
       if (t.closest('[data-new-bill]')) { todoDialog(null, { bill: { amount: '', method: 'check', party: '' }, repeat: 'monthly', due: today(), lead: 3 }); return; }
       if ((b = t.closest('[data-new-bday]'))) { todoDialog(null, { special: b.dataset.newBday, scope: 'personal', lead: 3 }); return; }
@@ -2590,7 +2593,7 @@
     }, 300));
     wireLongPress();
     // a file dropped where there's no drop box mustn't make the browser leave the app
-    ['dragover', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => { if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files') && !e.defaultPrevented) { e.preventDefault(); if (ev === 'drop') toast('Open a payment, credit memo or note and drop the file in its 📎 box.'); } }));
+    ['dragover', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => { if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files') && !e.defaultPrevented) { e.preventDefault(); if (ev === 'drop') toast('Open a reminder, payment, credit memo or note and drop the file in its 📎 box.'); } }));
     document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-done-box]')) { ui.doneOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-ncol]')) { const k = e.target.dataset.ncol; if (k.startsWith('g:')) { const O = nOpenCards(); if (e.target.open) O[k] = 1; else delete O[k]; } else { const C = nClosed(); if (e.target.open) delete C[k]; else C[k] = 1; } saveUi(); } }, true);
     document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-mq]')) { ui.mq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-nq]')) { ui.nq = e.target.value; saveUi(); refresh(); } });
     // the date changes at midnight — redraw if the app stays open
