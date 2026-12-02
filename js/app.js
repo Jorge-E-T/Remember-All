@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.02f';
+  const APP_VERSION = '2026.12.02g';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -479,8 +479,8 @@
   const phoneHtml = (v) => { const h = telHref(v); return h ? `<a class="tlink" href="${esc(h)}">📞 ${esc(v)}</a>` : esc(v || ''); };
   const addrHtml = (v) => { const h = mapHref(v); return h ? `<a class="tlink" href="${esc(h)}" target="_blank" rel="noopener noreferrer">📍 ${esc(v).replace(/\n/g, '<br>')}</a>` : ''; };
   const contactBtns = (r) => `${r.phone && telHref(r.phone) ? `<a class="ic" href="${esc(telHref(r.phone))}" title="Call ${esc(r.phone)}" aria-label="Call ${esc(r.phone)}">📞</a>` : ''}${r.address ? `<a class="ic" href="${esc(mapHref(r.address))}" target="_blank" rel="noopener noreferrer" title="Directions to ${esc(r.address)}" aria-label="Directions">📍</a>` : ''}`;
-  const contactFields = (r) => `<label class="field"><span>📞 Phone</span><input name="phone" type="tel" inputmode="tel" autocomplete="off" value="${esc(r.phone || '')}" placeholder="(optional)"></label>
-      <label class="field"><span>📍 Address</span><input name="address" data-mic autocomplete="off" value="${esc(r.address || '')}" placeholder="(optional) street, city"></label>`;
+  const contactFields = (r) => `<label class="field" data-bf="phone"><span>📞 Phone</span><input name="phone" type="tel" inputmode="tel" autocomplete="off" value="${esc(r.phone || '')}" placeholder="(optional)"></label>
+      <label class="field" data-bf="address"><span>📍 Address</span><input name="address" data-mic autocomplete="off" value="${esc(r.address || '')}" placeholder="(optional) street, city"></label>`;
 
   /* ---------- ATTACHMENTS: pictures + documents (Word, PDF, Excel…), drag & drop, synced ----------
      a picture = one record {id, data}; a document = {id, file:true, name, mime, size, parts:[ids]} + parts {id, part, d}
@@ -682,17 +682,18 @@
       <label class="field" data-endf><span>Until (optional — for a date range)</span><input type="date" name="end" value="${esc(r.end || '')}"></label>
       <label class="field"><span>Time (optional)</span><input type="time" name="time" value="${esc(r.time || '')}"></label>
       <label class="field"><span>For</span><select name="scope">${opt(SCOPES, r.scope)}</select></label>
-      <label class="field" data-rep><span>Repeats</span><select name="repeat">${opt(REPEATS, r.repeat || 'none')}</select></label>
-      <label class="field"><span>Remind me</span><select name="lead">${LEADS.map(([v, l]) => `<option value="${v}"${+(r.lead || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="field"><span>Category</span>${catSelect(r.cat || '')}</label>
-      <label class="field tog star-tog"><input type="checkbox" name="star" ${r.star ? 'checked' : ''}> ⭐ Important (shows first)</label>
+      <label class="field" data-rep data-bf="repeat"><span>Repeats</span><select name="repeat">${opt(REPEATS, r.repeat || 'none')}</select></label>
+      <label class="field" data-bf="lead"><span>Remind me</span><select name="lead">${LEADS.map(([v, l]) => `<option value="${v}"${+(r.lead || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field" data-bf="cat"><span>Category</span>${catSelect(r.cat || '')}</label>
+      <label class="field tog star-tog" data-bf="star"><input type="checkbox" name="star" ${r.star ? 'checked' : ''}> ⭐ Important (shows first)</label>
       ${contactFields(r)}
-      <label class="field span-2"><span>Notes</span><textarea name="notes" data-mic rows="2" placeholder="Details…">${esc(r.notes || '')}</textarea></label>
+      ${cxForm('todo', r)}
+      <label class="field span-2" data-bf="notes"><span>Notes</span><textarea name="notes" data-mic rows="2" placeholder="Details…">${esc(r.notes || '')}</textarea></label>
     </div>
     <div class="muted small" data-quick>Quick date: <button type="button" class="linklike" data-d="0">Today</button> · <button type="button" class="linklike" data-d="1">Tomorrow</button> · <button type="button" class="linklike" data-d="7">Next week</button> · <button type="button" class="linklike" data-wk>This week (range)</button> · <button type="button" class="linklike" data-d="">No date</button></div>
-    <details class="more" open><summary>☑️ Checklist${steps.length ? ` (${steps.filter((x) => x.done).length}/${steps.length})` : ''}</summary>
+    <details class="more" open data-bf="steps"><summary>☑️ Checklist${steps.length ? ` (${steps.filter((x) => x.done).length}/${steps.length})` : ''}</summary>
       <div class="steps-edit"></div><div class="addrow"><input data-step-new data-mic placeholder="Add a step and press Enter"><button type="button" class="btn btn-sm" data-step-add>＋ Add</button></div></details>
-    <details class="more" open data-billbox><summary>💵 It’s a bill — pay it from here</summary>
+    <details class="more" open data-billbox data-bf="bill"><summary>💵 It’s a bill — pay it from here</summary>
       <label class="tog"><input type="checkbox" name="isBill" ${r.bill ? 'checked' : ''}> This reminder is a bill. Ticking it opens the payment, ready to save.</label>
       <div class="form-grid" style="margin-top:8px"><label class="field"><span>Amount</span><input name="bAmount" inputmode="decimal" placeholder="0.00" value="${esc(bill.amount)}"></label>
       <label class="field"><span>Paid by</span><select name="bMethod">${opt(METHODS, bill.method)}</select></label>
@@ -709,7 +710,7 @@
       body.querySelector('[data-dlabel]').textContent = sp ? 'Date (any year)' : 'Date (or first day)';
       if (sp && F('lead').value === '0' && !rec) F('lead').value = '3';
     };
-    F('special').addEventListener('change', paintKind); paintKind();
+    F('special').addEventListener('change', paintKind); paintKind(); bfApply(body, 'todo');
     const se = body.querySelector('.steps-edit');
     const paintSteps = () => { se.innerHTML = steps.map((x, i) => `<div class="step-e"><input type="checkbox" data-si="${i}" ${x.done ? 'checked' : ''}><input data-st="${i}" value="${esc(x.t)}"><button type="button" class="x" data-sd="${i}" aria-label="Remove step">✕</button></div>`).join(''); };
     paintSteps();
@@ -747,7 +748,7 @@
     if (!ok) return;
     const f = (n) => F(n).value, sp = f('special');
     Object.assign(r, { title: f('title').trim(), special: sp, due: f('due'), end: !sp && f('due') && f('end') > f('due') ? f('end') : '', time: f('due') ? f('time') : '', scope: f('scope'),
-      repeat: sp ? 'yearly' : f('repeat'), notes: f('notes').trim(), phone: f('phone').trim(), address: f('address').trim(), lead: +f('lead') || 0, cat: f('cat') === '__new' ? '' : f('cat'), star: F('star').checked,
+      repeat: sp ? 'yearly' : f('repeat'), notes: f('notes').trim(), phone: f('phone').trim(), address: f('address').trim(), cx: cxRead(body, 'todo', r.cx), lead: +f('lead') || 0, cat: f('cat') === '__new' ? '' : f('cat'), star: F('star').checked,
       steps: steps.filter((x) => x.t.trim()).map((x) => ({ t: x.t.trim(), done: !!x.done })) });
     if (sp) { r.born = /^\d{4}$/.test(f('born').trim()) ? f('born').trim() : ''; let n = r.due; while (n < today()) n = nextDue(n, 'yearly'); r.due = n; if (!rec && r.scope === 'business' && !preset.scope) r.scope = 'personal'; }
     else delete r.born;
@@ -774,17 +775,19 @@
         <label class="field"><span>Amount *</span><input name="amount" inputmode="decimal" placeholder="0.00" value="${r.amount === '' ? '' : esc(r.amount)}"></label>
         <label class="field"><span>Date</span><input type="date" name="date" value="${esc(r.date)}"></label>
         <label class="field"><span data-party-label>Paid to</span><input name="party" data-mic list="dlParty" value="${esc(r.party || '')}" placeholder="Person or company"></label>
-        ${memoMode ? `<label class="field"><span>Credit memo #</span><input name="memoNo" autocomplete="off" value="${esc(r.memoNo || '')}" placeholder="e.g. CM-1001"></label>` : ''}
-        <div class="field inv-field"><span>Invoice #</span><div class="inv-list" data-inv>${(invList(r).length ? invList(r) : ['']).map((v, i) => invInput(v, i)).join('')}</div><button type="button" class="btn btn-sm inv-add" data-inv-add title="Add another invoice">＋ Another invoice</button></div>
+        ${memoMode ? `<label class="field" data-bf="memoNo"><span>Credit memo #</span><input name="memoNo" autocomplete="off" value="${esc(r.memoNo || '')}" placeholder="e.g. CM-1001"></label>` : ''}
+        <div class="field inv-field" data-bf="inv"><span>Invoice #</span><div class="inv-list" data-inv>${(invList(r).length ? invList(r) : ['']).map((v, i) => invInput(v, i)).join('')}</div><button type="button" class="btn btn-sm inv-add" data-inv-add title="Add another invoice">＋ Another invoice</button></div>
         <label class="field" data-checkno><span>Check #</span><input name="checkNo" inputmode="numeric" value="${esc(r.checkNo || '')}" placeholder="${esc(nextCheck)}"></label>
         <label class="field" data-cardf><span>Bank / card</span><input name="cardBank" data-mic list="dlBank" value="${esc(r.cardBank || '')}" placeholder="e.g. Chase, Amex"></label>
         <label class="field" data-cardf><span>Last 4 digits</span><input name="cardLast4" inputmode="numeric" maxlength="4" autocomplete="off" value="${esc(r.cardLast4 || '')}" placeholder="1234"></label>
-        <label class="field"><span>Category</span>${catSelect(r.cat || '')}</label>
-        <label class="field"><span>Memo</span><input name="memo" data-mic value="${esc(r.memo || '')}" placeholder="What it was for"></label>
+        <label class="field" data-bf="cat"><span>Category</span>${catSelect(r.cat || '')}</label>
+        <label class="field" data-bf="memo"><span>Memo</span><input name="memo" data-mic value="${esc(r.memo || '')}" placeholder="What it was for"></label>
         ${contactFields(r)}
+        ${cxForm(memoMode ? 'memo' : 'pay', r)}
       </div><datalist id="dlParty">${parties.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
       <datalist id="dlBank">${[...new Set(D.pays.filter((p) => p.cardBank).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((p) => p.cardBank))].map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
-      <div data-att></div>`;
+      <div data-att data-bf="att"></div>`;
+    bfApply(body, memoMode ? 'memo' : 'pay');
     const st = { dir: r.dir, method: r.method, scope: r.scope, status: r.status };
     const paint = () => {
       $$('.seg[data-name]', body).forEach((sg) => $$('button', sg).forEach((b) => b.classList.toggle('on', b.dataset.v === st[sg.dataset.name])));
@@ -825,7 +828,7 @@
     let chk = !memoMode && st.method === 'check' ? f('checkNo') : '';
     if (!memoMode && st.method === 'check' && !chk && st.dir === 'out' && !rec) chk = nextCheck;
     Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, cardBank: !memoMode && st.method === 'card' ? f('cardBank') : '', cardLast4: !memoMode && st.method === 'card' ? f('cardLast4').replace(/\D/g, '').slice(-4) : '',
-      invoices: [...new Set($$('[data-inv] input', body).map((i) => i.value.trim().replace(/^#\s*/, '')).filter(Boolean))], memo: f('memo'), phone: f('phone').trim(), address: f('address').trim(), cat: f('cat') === '__new' ? '' : f('cat'), photos: attIds });
+      invoices: [...new Set($$('[data-inv] input', body).map((i) => i.value.trim().replace(/^#\s*/, '')).filter(Boolean))], memo: f('memo'), phone: f('phone').trim(), address: f('address').trim(), cx: cxRead(body, memoMode ? 'memo' : 'pay', r.cx), cat: f('cat') === '__new' ? '' : f('cat'), photos: attIds });
     if (memoMode) Object.assign(r, { type: 'memo', method: '', status: st.status || 'open', memoNo: f('memoNo') });
     keepScope(r.scope); upsert('pays', r);
     if (!rec) toast(memoMode ? `Credit memo ${money(r.amount)} saved` : `${st.dir === 'in' ? 'Received' : 'Paid'} ${money(r.amount)} logged`, 'ok');
@@ -1111,7 +1114,7 @@
     const sc = SCOPES[r.scope] || SCOPES.business, range = endOf(r) !== r.due, steps = r.steps || [];
     const meta = [r.due ? `${range ? '🗓️' : '📅'} ${esc(fmtDue(r))}` : '', r.repeat && r.repeat !== 'none' && !r.special ? `🔁 ${esc(REPEATS[r.repeat].replace('Every ', ''))}` : '',
       r.bill ? `💵 ${r.bill.amount ? money(r.bill.amount) : 'bill'}${r.bill.party ? ' to ' + esc(r.bill.party) : ''}` : '', r.lead ? `🔔 ${esc(LEADS.find((x) => x[0] === +r.lead)?.[1] || r.lead + ' days before')}` : '',
-      r.cat ? `🏷️ ${esc(r.cat)}` : '', steps.length ? `☑️ ${steps.filter((x) => x.done).length}/${steps.length}` : '', showScope ? `${sc[0]} ${sc[1]}` : ''].filter(Boolean).join(' · ');
+      r.cat ? `🏷️ ${esc(r.cat)}` : '', cxRow('todo', r), steps.length ? `☑️ ${steps.filter((x) => x.done).length}/${steps.length}` : '', showScope ? `${sc[0]} ${sc[1]}` : ''].filter(Boolean).join(' · ');
     return `<div class="row b-${bucket(r)}${r.done ? ' done' : ''}${r.star ? ' starred' : ''}">
       <button type="button" class="check${r.bill && !r.done ? ' bill' : ''}" data-done="${esc(r.id)}" aria-label="${r.done ? 'Mark not done' : r.bill ? 'Pay this bill' : 'Mark done'}" title="${r.bill && !r.done ? 'Pay this bill' : r.done ? 'Mark not done' : 'Done'}">${r.done ? '✓' : r.bill ? '$' : ''}</button>
       <div class="main"><b data-edit="${esc(r.id)}">${esc(showTitle(r))}</b><span class="meta" data-edit="${esc(r.id)}">${meta}</span>${r.notes ? `<span class="notes" data-edit="${esc(r.id)}">${esc(r.notes)}</span>` : ''}
@@ -1178,13 +1181,13 @@
     const q = ui.pq.trim().toLowerCase();
     return realPays().filter(inScope(sc)).filter((p) => (ui.pMethod === 'all' || p.method === ui.pMethod) && (ui.pDir === 'all' || p.dir === ui.pDir) && inRange(p.date || '')
       && (!ui.pCat || ui.pCat === 'all' || (ui.pCat === '-' ? !p.cat : p.cat === ui.pCat))
-      && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat, p.cardBank, p.cardLast4, p.phone, p.address, ...invList(p)].join(' ').toLowerCase().includes(q)))
+      && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat, p.cardBank, p.cardLast4, p.phone, p.address, cxText(p), ...invList(p)].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0));
   }
   function memoRow(p, showScope) {
     const sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length, open = p.status !== 'applied';
     return `<div class="row memo ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="Credit memo">📄</span>
-      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'Credit from' : 'Credit to'} ${esc(p.party || '—')}</b><span class="meta">Credit memo${p.memoNo ? ' #' + esc(p.memoNo) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
+      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'Credit from' : 'Credit to'} ${esc(p.party || '—')}</b><span class="meta">Credit memo${p.memoNo ? ' #' + esc(p.memoNo) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${cxRow('memo', p) ? ' · ' + cxRow('memo', p) : ''}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
       ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}${contactBtns(p)}
       <button type="button" class="mstat ${open ? 'open' : 'applied'}" data-mstat="${esc(p.id)}" title="Tap to mark ${open ? 'applied / used' : 'open'}">${open ? '○ Open' : '✓ Applied'}</button>
       <b class="amt">${money(p.amount)}</b>
@@ -1194,7 +1197,7 @@
     if (isMemo(p)) return memoRow(p, showScope);
     const m = METHODS[p.method] || METHODS.other, sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length;
     return `<div class="row ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="${m[1]}">${m[0]}</span>
-      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' ' + esc(cardTxt(p)) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
+      <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' ' + esc(cardTxt(p)) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${cxRow('pay', p) ? ' · ' + cxRow('pay', p) : ''}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
       ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}${contactBtns(p)}
       <b class="amt">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b>
       <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
@@ -1246,7 +1249,7 @@
        {t:'grp', sec, name, info:{k:v}}                       ← a card
        {t:'note', sec, grp, text, vals:{k:v}, extra:[{k,label,type}], links:[payId], photos, pin, resolved}
      ===================================================== */
-  const FTYPES = { text: 'Text', amount: 'Amount ($)', number: 'Number', date: 'Date', long: 'Long text', link: 'Web link', phone: 'Phone (tap to call)', address: 'Address (tap for directions)' };
+  const FTYPES = { text: 'Text', amount: 'Amount ($)', number: 'Number', date: 'Date', long: 'Long text', link: 'Web link', phone: 'Phone (tap to call)', address: 'Address (tap for directions)', check: 'Yes / No', choice: 'Choice list' };
   const FIELD_PRESETS = [['Phone', 'phone'], ['Address', 'address'], ['Amount', 'amount'], ['Invoice #', 'text'], ['Order #', 'text'], ['Date', 'date'], ['Qty', 'number'], ['Item', 'text'], ['Price', 'amount'], ['Link', 'link']];
   const CARD_PRESETS = [['Contact', 'text'], ['Phone', 'phone'], ['Email', 'text'], ['Account #', 'text'], ['Address', 'address'], ['Website', 'link']];
   const N_ICONS = ['📝', '⚠️', '📦', '👤', '💡', '📘', '🎁', '🏠', '💼', '🧾', '🔧', '🚗', '💊', '🎓', '✈️', '🛒', '📌', '⭐'];
@@ -1273,8 +1276,8 @@
   const statusWord = (sec) => (sec && sec.statusWord) || 'Resolved';
   const cardWord = (sec) => one((sec && sec.groupLabel) || 'Cards');
   const isDone = (n) => n.resolved && hasStatus(nById(n.sec));
-  const noteFields = (n) => { const sec = nById(n.sec); return [...((sec && sec.fields) || []), ...(n.extra || [])]; };
-  const fieldVal = (f, v) => v === undefined || v === '' ? '' : f.type === 'amount' ? money(v) : f.type === 'date' ? fmtDate(v, true) : String(v);
+  const noteFields = (n) => { const sec = nById(n.sec); return [...cxDefs('note'), ...((sec && sec.fields) || []), ...(n.extra || [])]; };
+  const fieldVal = (f, v) => v === undefined || v === '' || v === null ? '' : f.type === 'check' ? (v === true || v === 'Yes' ? 'Yes' : '') : f.type === 'amount' ? money(v) : f.type === 'date' ? fmtDate(v, true) : String(v);
   const safeUrl = (u) => { const s = String(u || '').trim(); return /^https?:\/\//i.test(s) ? s : /^[\w-]+(\.[\w-]+)+(\/|$)/.test(s) ? 'https://' + s : ''; };
   const fKind = (f) => (f.type === 'phone' || (f.type === 'text' && /^(phone|tel|telephone|cell|mobile|fax)\b/i.test(f.label)) ? 'phone' : f.type === 'address' || ((f.type === 'text' || f.type === 'long') && /^(address|location|street)\b/i.test(f.label)) ? 'address' : f.type);
   const valHtml = (f, v) => { const t = fieldVal(f, v); if (!t) return ''; if (fKind(f) === 'phone') return phoneHtml(t); if (fKind(f) === 'address') return addrHtml(t); if (f.type === 'link' && safeUrl(t)) return `<a href="${esc(safeUrl(t))}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>`; return esc(t).replace(/\n/g, '<br>'); };
@@ -1383,20 +1386,26 @@
     const g = { id: uid(), t: 'grp', sec: secId, name, info: {}, createdAt: Date.now() }; upsert('notes', g); return g;
   }
   // a list of sections (fields) you can name, type, remove and add — used for card info and for notes
-  function fieldEditor(host, start, presets) {
+  function fieldEditor(host, start, presets, opt = {}) {
     const L = clone(start || []);
-    const sync = () => { $$('[data-fl]', host).forEach((i) => { L[+i.dataset.fl].label = i.value; }); $$('[data-ft]', host).forEach((i) => { L[+i.dataset.ft].type = i.value; }); };
+    const sync = () => {
+      $$('[data-fl]', host).forEach((i) => { L[+i.dataset.fl].label = i.value; }); $$('[data-ft]', host).forEach((i) => { L[+i.dataset.ft].type = i.value; });
+      $$('[data-fo]', host).forEach((i) => { L[+i.dataset.fo].options = i.value.split(',').map((x) => x.trim()).filter(Boolean); });
+      $$('[data-flist]', host).forEach((i) => { L[+i.dataset.flist].list = i.checked; });
+    };
     const paint = () => {
-      host.innerHTML = `${L.length ? L.map((f, i) => `<div class="frow"><span class="fgrip" aria-hidden="true">${i + 1}</span><input data-fl="${i}" value="${esc(f.label)}" placeholder="Section name" aria-label="Section name"><select data-ft="${i}" aria-label="Kind">${Object.entries(FTYPES).map(([k, l]) => `<option value="${k}"${k === f.type ? ' selected' : ''}>${l}</option>`).join('')}</select><button type="button" class="ic" data-fup="${i}" title="Move up" aria-label="Move up"${i ? '' : ' disabled'}>↑</button><button type="button" class="ic x" data-fdel="${i}" title="Remove" aria-label="Remove">✕</button></div>`).join('') : '<p class="muted small">None.</p>'}
-        <div class="bullets">${presets.filter(([l]) => !L.some((f) => f.label.toLowerCase() === l.toLowerCase())).map(([l, t]) => `<button type="button" class="bullet" data-fpre="${esc(l)}" data-type="${t}">＋ ${esc(l)}</button>`).join('')}<button type="button" class="bullet" data-fadd>＋ Other…</button></div>`;
+      host.innerHTML = `${L.length ? L.map((f, i) => `<div class="fblock"><div class="frow"><span class="fgrip" aria-hidden="true">${i + 1}</span><input data-fl="${i}" value="${esc(f.label)}" placeholder="${esc(opt.word || 'Section')} name" aria-label="Name"><select data-ft="${i}" aria-label="Kind">${Object.entries(FTYPES).map(([k, l]) => `<option value="${k}"${k === f.type ? ' selected' : ''}>${l}</option>`).join('')}</select><button type="button" class="ic" data-fup="${i}" title="Move up" aria-label="Move up"${i ? '' : ' disabled'}>↑</button><button type="button" class="ic x" data-fdel="${i}" title="Remove" aria-label="Remove">✕</button></div>
+          ${f.type === 'choice' || opt.list ? `<div class="frow fsub">${f.type === 'choice' ? `<input data-fo="${i}" value="${esc((f.options || []).join(', '))}" placeholder="Choices, separated by commas — e.g. Ground, Express, Pickup" aria-label="Choices">` : '<span></span>'}${opt.list ? `<label class="tog small"><input type="checkbox" data-flist="${i}" ${f.list ? 'checked' : ''}> show on the list</label>` : ''}</div>` : ''}</div>`).join('') : '<p class="muted small">None yet.</p>'}
+        <div class="bullets">${presets.filter(([l]) => !L.some((f) => f.label.toLowerCase() === l.toLowerCase())).map(([l, t, o]) => `<button type="button" class="bullet" data-fpre="${esc(l)}" data-type="${t}" data-opts="${esc(o || '')}">＋ ${esc(l)}</button>`).join('')}<button type="button" class="bullet" data-fadd>＋ Other…</button></div>`;
     };
     host.addEventListener('click', (e) => {
       const t = e.target;
       if (t.closest('[data-fadd]')) { sync(); L.push(F('', 'text')); paint(); const I = $$('[data-fl]', host); I[I.length - 1].focus(); }
-      const pre = t.closest('[data-fpre]'); if (pre) { sync(); L.push(F(pre.dataset.fpre, pre.dataset.type)); paint(); }
+      const pre = t.closest('[data-fpre]'); if (pre) { sync(); const f = F(pre.dataset.fpre, pre.dataset.type); if (pre.dataset.opts) f.options = pre.dataset.opts.split(','); L.push(f); paint(); }
       const d = t.closest('[data-fdel]'); if (d) { sync(); L.splice(+d.dataset.fdel, 1); paint(); }
       const u = t.closest('[data-fup]'); if (u && +u.dataset.fup > 0) { sync(); const i = +u.dataset.fup; [L[i - 1], L[i]] = [L[i], L[i - 1]]; paint(); }
     });
+    host.addEventListener('change', (e) => { if (e.target.matches('[data-ft]')) { sync(); paint(); const s = host.querySelector(`[data-fo="${e.target.dataset.ft}"]`); if (s) s.focus(); } });
     paint();
     return () => { sync(); return L.filter((f) => f.label.trim()).map((f) => ({ ...f, label: f.label.trim() })); };
   }
@@ -1412,7 +1421,7 @@
     const body = document.createElement('div');
     const infoF = sec.cardFields || [];
     body.innerHTML = `<label class="field"><span>${esc(w)} name *</span><input name="gname" data-mic autocomplete="off" value="${esc(g.name)}" placeholder="Name"></label>
-      ${infoF.length ? `<div class="form-grid">${infoF.map((f) => `<label class="field${f.type === 'long' ? ' wide' : ''}"><span>${esc(f.label)}</span>${f.type === 'long' ? `<textarea data-gv="${esc(f.k)}" data-mic rows="2">${esc((g.info || {})[f.k] || '')}</textarea>` : `<input data-gv="${esc(f.k)}" ${f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : f.type === 'phone' ? 'type="tel" inputmode="tel"' : 'data-mic'} value="${esc((g.info || {})[f.k] ?? '')}">`}</label>`).join('')}</div>` : ''}
+      ${infoF.length ? `<div class="form-grid">${infoF.map((f) => fField(f, (g.info || {})[f.k], 'data-gv')).join('')}</div>` : ''}
       <p class="muted small">${infoF.length ? 'This info stays at the top of the card.' : `Want a phone, contact or account # on every ${esc(w.toLowerCase())}?`} <button type="button" class="linklike small" data-to-sec>Change the ${esc(w.toLowerCase())} info sections</button></p>
       ${rec ? `<hr><button type="button" class="btn btn-sm btn-danger" data-gdel>🗑 Delete this ${esc(w.toLowerCase())} and its notes</button>` : ''}`;
     if (window.Voice) Voice.attach(body);
@@ -1430,7 +1439,7 @@
     const name = body.querySelector('[name=gname]').value.trim();
     if (!rec) { const dup = nGrpsRaw(sec.id).find((x) => x.name.toLowerCase() === name.toLowerCase()); if (dup) { toast(`“${dup.name}” is already there.`); return dup; } }
     const info = { ...(g.info || {}) };
-    $$('[data-gv]', body).forEach((i) => { const f = infoF.find((x) => x.k === i.dataset.gv); let v = i.value.trim(); if (v && f && f.type === 'amount') { const x = num(v); if (x !== null) v = round2(x); } if (v === '') delete info[i.dataset.gv]; else info[i.dataset.gv] = v; });
+    infoF.forEach((f) => { const v = fRead(body.querySelector(`[data-gv="${f.k}"]`), f); if (v === undefined) delete info[f.k]; else info[f.k] = v; });
     const out = { ...g, name, info }; upsert('notes', out); return out;
   }
   async function sectionDialog(rec) {
@@ -1521,16 +1530,16 @@
     const st = { sec: n.sec, grp: n.grp || '', extra: clone(n.extra || []), links: [...(n.links || [])], pickOpen: false };
     const body = document.createElement('div'), inner = document.createElement('div'), linkHost = document.createElement('div'), attHost = document.createElement('div');
     linkHost.className = 'field'; attHost.className = 'field'; body.append(inner, linkHost, attHost);
-    const fieldInput = (f, v, extra) => `<label class="field${f.type === 'long' ? ' wide' : ''}"><span>${esc(f.label)}${extra ? ` <button type="button" class="linklike small" data-xdel="${esc(f.k)}" title="Remove this section from this note">✕</button>` : ''}</span>${f.type === 'long' ? `<textarea data-fv="${esc(f.k)}" data-mic rows="2">${esc(v)}</textarea>` : `<input data-fv="${esc(f.k)}" ${f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : f.type === 'link' ? 'type="url" placeholder="https://…"' : f.type === 'phone' ? 'type="tel" inputmode="tel"' : 'data-mic'} value="${esc(v)}" ${f.type === 'amount' ? 'placeholder="0.00"' : ''}>`}</label>`;
+    const fieldInput = (f, v, extra) => fField(f, v, 'data-fv', extra ? ` <button type="button" class="linklike small" data-xdel="${esc(f.k)}" title="Remove this section from this note">✕</button>` : '');
     const draw = () => {
       const sec = nById(st.sec) || nSecs()[0], w = cardWord(sec);
-      const keepVals = {}; $$('[data-fv]', inner).forEach((i) => { keepVals[i.dataset.fv] = i.value; });
+      const keepVals = {}; $$('[data-fv]', inner).forEach((i) => { keepVals[i.dataset.fv] = i.type === 'checkbox' ? i.checked : i.value; });
       const text = inner.querySelector('[name=ntext]') ? inner.querySelector('[name=ntext]').value : n.text || '';
       const valOf = (f) => (f.k in keepVals ? keepVals[f.k] : (n.vals || {})[f.k] ?? '');
       inner.innerHTML = `<label class="field"><span>Title</span><select name="nsec">${nSecs().map((s) => `<option value="${esc(s.id)}"${s.id === sec.id ? ' selected' : ''}>${esc((s.icon || '📝') + ' ' + s.name)}</option>`).join('')}</select></label>
         <div class="field"><span>${esc(w)}</span><div class="bullets">${nGrps(sec.id).map((g) => `<button type="button" class="bullet${st.grp === g.id ? ' on' : ''}" data-ngpick="${esc(g.id)}">${esc(g.name)}</button>`).join('')}
           <span class="frow inline"><input data-ngnew placeholder="＋ New ${esc(w.toLowerCase())} (Enter)" aria-label="New ${esc(w.toLowerCase())}"></span></div></div>
-        ${(sec.fields || []).length || st.extra.length ? `<div class="form-grid">${(sec.fields || []).map((f) => fieldInput(f, valOf(f), false)).join('')}${st.extra.map((f) => fieldInput(f, valOf(f), true)).join('')}</div>` : ''}
+        ${cxDefs('note').length || (sec.fields || []).length || st.extra.length ? `<div class="form-grid">${[...cxDefs('note'), ...(sec.fields || [])].map((f) => fieldInput(f, valOf(f), false)).join('')}${st.extra.map((f) => fieldInput(f, valOf(f), true)).join('')}</div>` : ''}
         <div class="xadd"><button type="button" class="linklike small" data-xadd>＋ Section for this note</button><span class="xform hidden"><input data-xname placeholder="Section name, e.g. Tracking #" aria-label="Section name"><select data-xtype aria-label="Kind">${Object.entries(FTYPES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><label class="tog small"><input type="checkbox" data-xall> every note in “${esc(sec.name)}”</label><button type="button" class="btn btn-sm" data-xok>Add</button></span></div>
         <label class="field"><span>Note</span><textarea name="ntext" data-mic rows="4" placeholder="Write what you want to remember…">${esc(text)}</textarea></label>
         <div class="set-row"><label class="tog"><input type="checkbox" name="npin" ${n.pin ? 'checked' : ''}> ★ Show on Home</label>${hasStatus(sec) ? `<label class="tog"><input type="checkbox" name="nres" ${n.resolved ? 'checked' : ''}> ✓ ${esc(statusWord(sec))}</label>` : ''}
@@ -1575,8 +1584,8 @@
     if (!ok) { att.cleanup(); return; }
     const photos = await att.save(n.id);
     const pend = inner.querySelector('[data-ngnew]'); if (pend && pend.value.trim()) { const gg = newGroup(st.sec, pend.value); if (gg) st.grp = gg.id; }
-    const sec = nById(st.sec), vals = {}, allF = [...(sec.fields || []), ...st.extra];
-    allF.forEach((f) => { const i = inner.querySelector(`[data-fv="${f.k}"]`); let v = i ? i.value.trim() : ''; if (v && (f.type === 'amount' || f.type === 'number')) { const x = num(v); v = x === null ? v : f.type === 'amount' ? round2(x) : x; } if (v !== '') vals[f.k] = v; });
+    const sec = nById(st.sec), vals = {}, allF = [...cxDefs('note'), ...(sec.fields || []), ...st.extra];
+    allF.forEach((f) => { const v = fRead(inner.querySelector(`[data-fv="${f.k}"]`), f); if (v !== undefined) vals[f.k] = v; });
     Object.entries(n.vals || {}).forEach(([k, v]) => { if (!allF.some((f) => f.k === k) && n.sec === st.sec && !(n.extra || []).some((f) => f.k === k)) vals[k] = v; }); // keep values of a title section you removed, in case it comes back
     const resEl = inner.querySelector('[name=nres]');
     upsert('notes', { ...n, sec: st.sec, grp: st.grp, vals, extra: st.extra, links: st.links, text: inner.querySelector('[name=ntext]').value.trim(), photos, pin: inner.querySelector('[name=npin]').checked, resolved: resEl ? resEl.checked : !!n.resolved });
@@ -1610,7 +1619,7 @@
         <div class="nlines">${vLine('When', r.due ? esc(fmtDue(r)) : '<span class="muted">Anytime</span>')}${vLine('Repeats', r.repeat && r.repeat !== 'none' && !r.special ? esc(REPEATS[r.repeat]) : '')}
           ${vLine('Remind me', r.lead !== undefined && r.lead !== '' && r.lead !== null ? esc((LEADS.find((x) => x[0] === +r.lead) || [0, r.lead + ' days before'])[1]) : '')}
           ${r.bill ? vLine('Amount', r.bill.amount ? money(r.bill.amount) : '') + vLine('Pay to', esc(r.bill.party || '')) + vLine('Pay by', esc((METHODS[r.bill.method] || [])[1] || '')) : ''}
-          ${vLine('Phone', r.phone ? phoneHtml(r.phone) : '')}${vLine('Address', addrHtml(r.address))}
+          ${vLine('Phone', r.phone ? phoneHtml(r.phone) : '')}${vLine('Address', addrHtml(r.address))}${cxLines('todo', r)}
           ${vLine('Category', esc(r.cat || ''))}${vLine('For', `${sc[0]} ${sc[1]}`)}${r.done && r.doneAt ? vLine('Finished', esc(shortDate(r.doneAt))) : ''}</div>
         ${steps.length ? `<div class="vsteps">${steps.map((x, i) => `<label class="step${x.done ? ' ok' : ''}"><input type="checkbox" data-vstep="${i}" ${x.done ? 'checked' : ''}> ${esc(x.t)}</label>`).join('')}</div>` : ''}
         ${vText(r.notes)}`;
@@ -1621,7 +1630,7 @@
           <span class="vamt ${r.dir === 'in' ? 'in' : 'out'}">${memo ? '' : r.dir === 'in' ? '+' : '−'}${money(r.amount)}</span>${memo ? `<span class="vtag ${r.status === 'applied' ? 'ok' : ''}">${r.status === 'applied' ? '✓ Applied' : '○ Open'}</span>` : ''}</div>
         <div class="nlines">${vLine('Date', esc(fmtDate(r.date || today(), true)))}
           ${memo ? vLine('Credit memo #', esc(r.memoNo || '')) : vLine('Paid by', esc(`${(METHODS[r.method] || METHODS.other)[0]} ${(METHODS[r.method] || METHODS.other)[1]}`)) + vLine('Check #', r.method === 'check' ? esc(r.checkNo || '') : '') + vLine('Card', esc(cardTxt(r)))}
-          ${vLine(invList(r).length > 1 ? 'Invoices' : 'Invoice', esc(invList(r).map((x) => '#' + x).join(', ')))}${vLine('Phone', r.phone ? phoneHtml(r.phone) : '')}${vLine('Address', addrHtml(r.address))}${vLine('Category', esc(r.cat || ''))}${vLine('For', `${sc[0]} ${sc[1]}`)}</div>
+          ${vLine(invList(r).length > 1 ? 'Invoices' : 'Invoice', esc(invList(r).map((x) => '#' + x).join(', ')))}${vLine('Phone', r.phone ? phoneHtml(r.phone) : '')}${vLine('Address', addrHtml(r.address))}${cxLines(memo ? 'memo' : 'pay', r)}${vLine('Category', esc(r.cat || ''))}${vLine('For', `${sc[0]} ${sc[1]}`)}</div>
         ${vText(r.memo)}${vAtts(r)}
         ${notes.length ? `<div class="nlinks"><span class="muted small">📝 In Notes:</span>${notes.map((n) => `<span class="nlink"><button type="button" class="linklike" data-vgo="note:${esc(n.id)}">${esc(noteHead(n))}</button></span>`).join('')}</div>` : ''}`;
     }
@@ -1677,11 +1686,80 @@
     }
   }
 
+  /* ---------- CUSTOM FIELDS (Settings → 🧩 Custom fields): your own boxes on reminders, payments, credit memos and notes ----------
+     definitions in D.cfg.fields = {todo, pay, memo, note}; values on each record in r.cx (notes: in n.vals) — removing a field keeps its values */
+  const cxDefs = (area) => (((D.cfg && D.cfg.fields) || {})[area] || []);
+  const bfHidden = (area) => (((D.cfg && D.cfg.hideBf) || {})[area] || []);
+  const BUILTIN = {
+    todo: [['repeat', 'Repeats'], ['lead', 'Remind me'], ['cat', 'Category'], ['star', 'Important'], ['phone', 'Phone'], ['address', 'Address'], ['notes', 'Notes'], ['steps', 'Checklist'], ['bill', 'It’s a bill']],
+    pay: [['inv', 'Invoice #'], ['cat', 'Category'], ['memo', 'Memo'], ['phone', 'Phone'], ['address', 'Address'], ['att', 'Pictures & documents']],
+    memo: [['memoNo', 'Credit memo #'], ['inv', 'Invoice #'], ['cat', 'Category'], ['memo', 'Memo'], ['phone', 'Phone'], ['address', 'Address'], ['att', 'Pictures & documents']],
+  };
+  const CX_PRESETS = {
+    todo: [['Location', 'address'], ['Contact', 'text'], ['Priority', 'choice', 'High,Medium,Low'], ['Cost', 'amount'], ['Web link', 'link'], ['Order #', 'text']],
+    pay: [['Reference #', 'text'], ['PO #', 'text'], ['Account #', 'text'], ['Due date', 'date'], ['Approved', 'check'], ['Shipping', 'choice', 'Ground,Express,Pickup']],
+    memo: [['Reason', 'choice', 'Damaged,Missing,Wrong item,Price difference,Return'], ['Reference #', 'text'], ['Expires', 'date'], ['Applied to invoice', 'text']],
+    note: [['Date', 'date'], ['Contact', 'text'], ['Phone', 'phone'], ['Priority', 'choice', 'High,Medium,Low'], ['Follow up', 'check']],
+  };
+  function fInput(f, v, attr) {
+    const a = `${attr}="${esc(f.k)}"`;
+    if (f.type === 'long') return `<textarea ${a} data-mic rows="2">${esc(v ?? '')}</textarea>`;
+    if (f.type === 'check') return `<label class="tog"><input type="checkbox" ${a} ${v === true || v === 'Yes' ? 'checked' : ''}> ${esc(f.label)}</label>`;
+    if (f.type === 'choice') { const O = f.options || []; return `<select ${a}><option value=""></option>${O.map((o) => `<option${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('')}${v && !O.includes(v) ? `<option selected>${esc(v)}</option>` : ''}</select>`; }
+    const t = f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : f.type === 'link' ? 'type="url" placeholder="https://…"' : f.type === 'phone' ? 'type="tel" inputmode="tel"' : 'data-mic';
+    return `<input ${a} ${t} value="${esc(v ?? '')}" ${f.type === 'amount' ? 'placeholder="0.00"' : ''} autocomplete="off">`;
+  }
+  function fRead(el, f) {
+    if (!el) return undefined;
+    if (f.type === 'check') return el.checked ? true : undefined;
+    let v = el.value.trim(); if (v === '') return undefined;
+    if (f.type === 'amount' || f.type === 'number') { const x = num(v); if (x !== null) v = f.type === 'amount' ? round2(x) : x; }
+    return v;
+  }
+  const fField = (f, v, attr, extra = '') => (f.type === 'check' ? `<div class="field fcheck">${fInput(f, v, attr)}${extra}</div>` : `<label class="field${f.type === 'long' ? ' wide' : ''}"><span>${esc(f.label)}${extra}</span>${fInput(f, v, attr)}</label>`);
+  const cxForm = (area, r) => cxDefs(area).map((f) => fField(f, (r.cx || {})[f.k], 'data-cx')).join('');
+  function cxRead(body, area, prev) {
+    const out = { ...(prev || {}) };
+    cxDefs(area).forEach((f) => { const v = fRead(body.querySelector(`[data-cx="${f.k}"]`), f); if (v === undefined) delete out[f.k]; else out[f.k] = v; });
+    return out;
+  }
+  const cxLines = (area, r) => cxDefs(area).map((f) => vLine(f.label, valHtml(f, (r.cx || {})[f.k]))).join('');
+  const cxRow = (area, r) => cxDefs(area).filter((f) => f.list).map((f) => { const t = fieldVal(f, (r.cx || {})[f.k]); return t ? `${esc(f.label)}: ${esc(t)}` : ''; }).filter(Boolean).join(' · ');
+  const cxText = (r) => Object.values(r.cx || {}).map((v) => (v === true ? 'yes' : v)).join(' ');
+  function bfApply(body, area) { bfHidden(area).forEach((k) => $$(`[data-bf="${k}"]`, body).forEach((el) => el.classList.add('bf-off'))); }
+  // the Settings card
+  function customFieldsCard() {
+    const tab = ui.cfTab || 'todo';
+    const tabs = [['todo', '✅ To do'], ['pay', '💵 Payments'], ['memo', '📄 Credit memos'], ['note', '📝 Notes']];
+    return `<h3>🧩 Custom fields</h3><p class="muted small">Add your own boxes — they appear when you add or edit, in the read view, in search and in CSV downloads, on all your devices. Removing a field only hides it; what you typed is kept.</p>
+      <div class="seg cf-tabs">${tabs.map(([k, l]) => `<button type="button" data-cf-tab="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <h4 class="nh">${tab === 'note' ? 'Fields every note gets (in every title)' : 'Your fields'}</h4><div data-cf-editor></div>
+      ${tab !== 'note' ? `<h4 class="nh">Built-in fields <span class="muted small">— untick the ones you never use to keep the form short</span></h4>
+        <div class="cf-bi">${BUILTIN[tab].map(([k, l]) => `<label class="tog"><input type="checkbox" data-cf-bi="${k}" ${bfHidden(tab).includes(k) ? '' : 'checked'}> ${esc(l)}</label>`).join('')}</div>`
+      : `<h4 class="nh">Each title’s own sections</h4>${nSecs().length ? `<div class="cf-titles">${nSecs().map((sc) => `<div class="mini"><span>${esc(sc.icon || '📝')}</span><span class="t">${esc(sc.name)} <small class="muted">· ${(sc.fields || []).length} section${(sc.fields || []).length === 1 ? '' : 's'}${(sc.cardFields || []).length ? ` · ${sc.cardFields.length} card info` : ''}</small></span><button type="button" class="btn btn-sm" data-nsec-edit="${esc(sc.id)}">✏️ Edit</button></div>`).join('')}</div>` : '<p class="muted small">No titles yet — make one in the Notes tab.</p>'}`}
+      <div class="set-row" style="margin-top:12px"><button type="button" class="btn btn-primary" data-cf-save>Save ${esc(tabs.find((x) => x[0] === tab)[1].replace(/^\S+ /, ''))} fields</button><span class="muted small" data-cf-msg></span></div>`;
+  }
+  let cfGet = null;
+  function paintCustomFields() {
+    const el = $('#cfCard'); if (!el) return;
+    el.innerHTML = customFieldsCard();
+    const tab = ui.cfTab || 'todo';
+    cfGet = fieldEditor(el.querySelector('[data-cf-editor]'), cxDefs(tab), CX_PRESETS[tab], { list: tab !== 'note', word: 'Field' });
+  }
+  function saveCustomFields() {
+    const el = $('#cfCard'); if (!el || !cfGet) return;
+    const tab = ui.cfTab || 'todo', defs = cfGet();
+    const fields = { ...((D.cfg && D.cfg.fields) || {}), [tab]: defs };
+    const patch = { fields };
+    if (tab !== 'note') patch.hideBf = { ...((D.cfg && D.cfg.hideBf) || {}), [tab]: $$('[data-cf-bi]', el).filter((i) => !i.checked).map((i) => i.dataset.cfBi) };
+    setCfg(patch); toast('Fields saved ✓', 'ok'); refresh(); paintCustomFields();
+  }
+
   /* ---------- CREDIT MEMOS (kept with payments, but never counted as payments) ---------- */
   function filteredMemos(sc) {
     const q = (ui.mq || '').trim().toLowerCase();
     return memoList().filter(inScope(sc)).filter((p) => (!ui.mDir || ui.mDir === 'all' || p.dir === ui.mDir) && (!ui.mStatus || ui.mStatus === 'all' || (p.status || 'open') === ui.mStatus) && inRange(p.date || '', ui.mRange || 'all')
-      && (!q || [p.party, p.memo, p.memoNo, p.amount, p.cat, ...invList(p)].join(' ').toLowerCase().includes(q)))
+      && (!q || [p.party, p.memo, p.memoNo, p.amount, p.cat, p.phone, p.address, cxText(p), ...invList(p)].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0));
   }
   function memoColumn(sc, split) {
@@ -1718,15 +1796,15 @@
   function memoCsv() {
     const scope = ui.mMode === 'business' || ui.mMode === 'personal' ? ui.mMode : null;
     const L = filteredMemos(scope), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Date', 'Received/Issued', 'Credit memo #', 'Invoice(s)', 'Name', 'Amount', 'Status', 'For', 'Category', 'Memo', 'Photos']]
-      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Issued', p.memoNo || '', invList(p).join(', '), p.party || '', +p.amount || 0, p.status === 'applied' ? 'Applied' : 'Open', (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
+    const rows = [['Date', 'Received/Issued', 'Credit memo #', 'Invoice(s)', 'Name', 'Amount', 'Status', 'For', 'Category', 'Memo', 'Photos', 'Phone', 'Address', ...cxDefs('memo').map((f) => f.label)]]
+      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Issued', p.memoNo || '', invList(p).join(', '), p.party || '', +p.amount || 0, p.status === 'applied' ? 'Applied' : 'Open', (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length, p.phone || '', p.address || '', ...cxDefs('memo').map((f) => fieldVal(f, (p.cx || {})[f.k]))]));
     download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-credit-memos-${scope ? scope + '-' : ''}${today()}.csv`);
   }
   function csv() {
     const scope = ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : null;
     const L = filteredPays(scope), q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Date', 'Paid/Received', 'Method', 'Check #', 'Card', 'Invoice(s)', 'Name', 'Amount', 'For', 'Category', 'Memo', 'Photos']]
-      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', cardTxt(p), invList(p).join(', '), p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length]));
+    const rows = [['Date', 'Paid/Received', 'Method', 'Check #', 'Card', 'Invoice(s)', 'Name', 'Amount', 'For', 'Category', 'Memo', 'Photos', 'Phone', 'Address', ...cxDefs('pay').map((f) => f.label)]]
+      .concat(L.map((p) => [p.date, p.dir === 'in' ? 'Received' : 'Paid', (METHODS[p.method] || METHODS.other)[1], p.checkNo || '', cardTxt(p), invList(p).join(', '), p.party || '', (p.dir === 'in' ? 1 : -1) * (+p.amount || 0), (SCOPES[p.scope] || SCOPES.business)[1], p.cat || '', p.memo || '', (p.photos || []).length, p.phone || '', p.address || '', ...cxDefs('pay').map((f) => fieldVal(f, (p.cx || {})[f.k]))]));
     download(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }), `Remember-All-payments-${scope ? scope + '-' : ''}${today()}.csv`);
   }
   // keep the cursor in a search/add box while the list redraws
@@ -1827,9 +1905,9 @@
       const q = $('#sq', body).value.trim().toLowerCase(), box = $('#sres', body);
       if (!q) { box.innerHTML = '<p class="muted small">Type a word, a name, an amount or a check number.</p>'; return; }
       const words = q.split(/\s+/), hit = (txt) => words.every((w) => txt.toLowerCase().includes(w));
-      const T = D.todos.filter((r) => hit([r.title, r.notes, r.phone, r.address, r.cat, (r.steps || []).map((x) => x.t).join(' '), r.bill && r.bill.party, r.due, fmtDue(r), r.special].join(' ')))
+      const T = D.todos.filter((r) => hit([r.title, r.notes, r.phone, r.address, cxText(r), r.cat, (r.steps || []).map((x) => x.t).join(' '), r.bill && r.bill.party, r.due, fmtDue(r), r.special].join(' ')))
         .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9').localeCompare(String(b.due || '9'))).slice(0, 25);
-      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4, p.memoNo, p.phone, p.address, isMemo(p) ? 'credit memo' : '', ...invList(p)].join(' ')))
+      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4, p.memoNo, p.phone, p.address, cxText(p), isMemo(p) ? 'credit memo' : '', ...invList(p)].join(' ')))
         .sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
       const N = D.notes.filter((n) => n.t === 'note' && hit([n.text, (nById(n.sec) || {}).name, (n.grp && nById(n.grp) || {}).name, ...Object.values(n.vals || {}), ...Object.values((n.grp && (nById(n.grp) || {}).info) || {})].join(' '))).slice(0, 25);
       const NC = D.notes.filter((r) => (r.t === 'grp' || r.t === 'sec') && hit([r.name, r.groupLabel, ...Object.values(r.info || {})].join(' '))).slice(0, 15);
@@ -2090,6 +2168,7 @@
     box.innerHTML = `
       <div class="card set-card" id="custCard">${customizeCard()}</div>
       <div class="card set-card" id="showCard">${showCard()}</div>
+      <div class="card set-card" id="cfCard"></div>
       <div class="card set-card" id="holCard">${holidayCard()}</div>
       <div class="card set-card" id="catCard"><h3>🏷️ Categories</h3><p class="muted small">Used for reminders and payments, and for the totals in Payments and the year report.</p>
         <div class="cat-edit">${cats().map((c, i) => `<span class="cat-e"><input value="${esc(c)}" data-cat-ren="${i}" aria-label="Category name"><button type="button" class="ic x" data-cat-del="${i}" title="Remove" aria-label="Remove ${esc(c)}">✕</button></span>`).join('')}</div>
@@ -2119,7 +2198,7 @@
     if (window.Sync) Sync.renderCard($('#syncCard')); else $('#syncCard').remove();
     if (window.GCal) GCal.renderCard($('#gcalCard')); else $('#gcalCard').remove();
     $('#setLang').onchange = (e) => { try { localStorage.setItem('ra.voiceLang', e.target.value); } catch (_) { /* ignore */ } toast('Saved', 'ok'); };
-    paintUnlock(); paintSnapshots();
+    paintUnlock(); paintSnapshots(); paintCustomFields();
     $('#setAutoLock').onchange = (e) => { D.prefs.autoLock = +e.target.value; persist(); toast('Saved', 'ok'); };
     $('#btnBackup').onclick = backup;
     $('#btnRestore').onclick = restore;
@@ -2363,6 +2442,8 @@
       if ((b = t.closest('[data-go]'))) { show(b.dataset.go); return; }
       if (t.closest('[data-csv]')) { csv(); return; }
       if (t.closest('[data-mcsv]')) { memoCsv(); return; }
+      if ((b = t.closest('[data-cf-tab]'))) { ui.cfTab = b.dataset.cfTab; saveUi(); paintCustomFields(); return; }
+      if (t.closest('[data-cf-save]')) { saveCustomFields(); return; }
       if (t.closest('[data-nsec-new]')) { sectionDialog(null); return; }
       if ((b = t.closest('[data-nsec-edit]'))) { e.preventDefault(); sectionDialog(nById(b.dataset.nsecEdit)); return; }
       if ((b = t.closest('[data-nnew]'))) { e.preventDefault(); noteDialog(null, b.dataset.nnew || undefined, b.dataset.grp || ''); return; }
