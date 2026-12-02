@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.02g';
+  const APP_VERSION = '2026.12.02h';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -1065,7 +1065,7 @@
     }
   }
   // how many items each list shows (0 = all) — Settings → 📋 What lists show
-  const SHOWDEF = { tap: 'view', due: 0, dueWhat: 'all', mini: 0, pays: 6, events: 0, evDays: 60, bills: 0, thumbs: true, gDays: 7 };
+  const SHOWDEF = { tts: true, ttsRate: '1', tap: 'view', due: 0, dueWhat: 'all', mini: 0, pays: 6, events: 0, evDays: 60, bills: 0, thumbs: true, gDays: 7 };
   const showCfg = () => ({ ...SHOWDEF, ...((layout().show) || {}) });
   /** cut a list to n items with a "+N more" button that shows the rest (and "Show fewer" to fold it back) */
   function limited(key, arr, n, render) {
@@ -1755,6 +1755,76 @@
     setCfg(patch); toast('Fields saved ✓', 'ok'); refresh(); paintCustomFields();
   }
 
+  /* ---------- READ ALOUD: press and hold a card (list row, note card, title, or the read view) to hear its filled-in fields ---------- */
+  const ttsOn = () => showCfg().tts !== false && 'speechSynthesis' in window;
+  const sayClean = (t) => String(t || '')
+    .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
+    .replace(/[−–]\s*\$/g, '$').replace(/#\s*(?=\w)/g, 'number ').replace(/\s#(?=[\s:.,]|$)/g, ' number').replace(/\s*·\s*/g, ', ').replace(/[○✓✎↺☆★▾▸›]/g, ' ')
+    .replace(/\s+([.,:])/g, '$1').replace(/([.,:])(\s*[.,:])+/g, '$1').replace(/\s{2,}/g, ' ').trim();
+  function domSpeech(root, opts = {}) {
+    const parts = [];
+    const walk = (n) => {
+      if (n.nodeType === 3) { const t = n.textContent.trim(); if (t) parts.push(t); return; }
+      if (n.nodeType !== 1) return;
+      if (n.matches('button:not(.linklike), .nacts, .nfoot, .nplus, .nchev, .ninfo .nact, img, script, style, select, input, textarea, .nsec-acts, .nsec-prev, .nprev, .ninfo-b, .ntot, .ncount, .nprev-more' + (opts.skip ? ', ' + opts.skip : ''))) return;
+      if (n.matches('.nline')) { const l = n.querySelector('.nlab'), v = n.querySelector('.nval'); if (l && v) parts.push(`${l.textContent.trim()}: ${v.textContent.trim()}.`); return; }
+      n.childNodes.forEach(walk);
+      if (/^(P|DIV|H2|H3|H4|ARTICLE|LABEL|SUMMARY|B)$/.test(n.tagName)) parts.push('.');
+    };
+    walk(root);
+    return sayClean(parts.join(' '));
+  }
+  function viewSpeech(kind, r) { const d = document.createElement('div'); d.innerHTML = viewBody(kind, r); return domSpeech(d, { skip: '.vcrumb' }); }
+  // what a held element should say
+  function speechFor(el) {
+    if (el.matches('.vview')) return domSpeech(el);
+    if (el.matches('.nsec > summary')) { const sec = el.closest('.nsec'); return sayClean((el.querySelector('h3') || {}).textContent + '. ' + $$('.ncard', sec).map((c) => domSpeech(c)).join(' ')); }
+    if (el.matches('.ncard > summary')) return domSpeech(el.closest('.ncard'));
+    const t = el.querySelector('[data-edit]'), p = el.querySelector('[data-pedit]'), n = el.matches('[data-nedit]') ? el : el.querySelector('[data-nedit]');
+    if (el.matches('.nnote')) { const r = nById((el.querySelector('[data-nedit]') || {}).dataset.nedit); return r ? viewSpeech('note', r) : domSpeech(el); }
+    if (t) { const r = D.todos.find((x) => x.id === t.dataset.edit); if (r) return viewSpeech('todo', r); }
+    if (p) { const r = D.pays.find((x) => x.id === p.dataset.pedit); if (r) return viewSpeech(isMemo(r) ? 'memo' : 'pay', r); }
+    if (n) { const r = nById(n.dataset.nedit); if (r) return viewSpeech('note', r); }
+    return domSpeech(el);
+  }
+  let ttsBar = null;
+  function ttsStop() { try { speechSynthesis.cancel(); } catch (_) { /* ignore */ } if (ttsBar) { ttsBar.remove(); ttsBar = null; } $$('.tts-reading').forEach((x) => x.classList.remove('tts-reading')); }
+  function ttsSpeak(text, el) {
+    ttsStop(); if (!text) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = +showCfg().ttsRate || 1; u.lang = navigator.language || 'en-US';
+    const v = speechSynthesis.getVoices().find((x) => x.lang === u.lang && x.localService) || speechSynthesis.getVoices().find((x) => x.lang && x.lang.slice(0, 2) === u.lang.slice(0, 2));
+    if (v) u.voice = v;
+    u.onend = u.onerror = () => { if (ttsBar) { ttsBar.remove(); ttsBar = null; } if (el) el.classList.remove('tts-reading'); };
+    if (el) el.classList.add('tts-reading');
+    ttsBar = document.createElement('button'); ttsBar.type = 'button'; ttsBar.className = 'tts-bar'; ttsBar.innerHTML = '🔊 Reading aloud… <b>tap to stop</b>';
+    ttsBar.onclick = (e) => { e.stopPropagation(); ttsStop(); };
+    document.body.appendChild(ttsBar);
+    speechSynthesis.speak(u);
+  }
+  const TTS_SEL = '.row, .mini, .nnote, .ncard > summary, .nsec > summary, .vview';
+  function wireLongPress() {
+    let timer = null, start = null, el = null, armed = false, swallow = false;
+    const reset = () => { clearTimeout(timer); timer = null; if (el) el.classList.remove('tts-hold'); el = null; armed = false; };
+    document.addEventListener('pointerdown', (e) => {
+      if (!ttsOn() || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      if (e.target.closest('input, textarea, select, .tts-bar')) return;
+      const t = e.target.closest(TTS_SEL); if (!t) return;
+      if (t.closest('#modal') && !t.closest('.vview')) return; // editing — no reading
+      if (!t.matches('.vview, .nnote, .ncard > summary, .nsec > summary') && !t.querySelector('[data-edit], [data-pedit], [data-nedit]') && !t.matches('[data-nedit]')) return;
+      el = t; start = [e.clientX, e.clientY];
+      timer = setTimeout(() => { armed = true; if (el) el.classList.add('tts-hold'); if (navigator.vibrate) navigator.vibrate(15); }, 550);
+    }, true);
+    document.addEventListener('pointermove', (e) => { if (timer && start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 12) reset(); }, true);
+    document.addEventListener('pointercancel', () => { if (armed && el) { swallow = true; ttsSpeak(speechFor(el), el); } reset(); }, true);
+    document.addEventListener('pointerup', () => { if (armed && el) { swallow = true; ttsSpeak(speechFor(el), el); } reset(); }, true);
+    // the tap that ends a long press must not also open or tick anything
+    document.addEventListener('click', (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
+    document.addEventListener('contextmenu', (e) => { if (ttsOn() && (armed || timer) && e.target.closest(TTS_SEL)) e.preventDefault(); }, true);
+    window.addEventListener('scroll', () => { if (timer) reset(); }, { passive: true, capture: true });
+    if ('speechSynthesis' in window) speechSynthesis.getVoices(); // warm up the voice list
+  }
+
   /* ---------- CREDIT MEMOS (kept with payments, but never counted as payments) ---------- */
   function filteredMemos(sc) {
     const q = (ui.mq || '').trim().toLowerCase();
@@ -2134,6 +2204,8 @@
         <label class="field"><span>🔁 Payments · Bills to pay</span>${sel('bills', N([[8, '8']]))}</label>
         <label class="field"><span>📅 Home · Coming up — Google Calendar events</span>${sel('gDays', [[0, 'Don’t show'], [1, 'Today'], [3, 'Next 3 days'], [7, 'Next 7 days'], [14, 'Next 2 weeks'], [30, 'Next 30 days']])}</label>
         <label class="field"><span>👆 When I tap a reminder, payment, credit memo or note</span>${sel('tap', [['view', 'Show it first (✎ Edit to change it)'], ['edit', 'Open it for editing right away']])}</label>
+        <label class="field tog show-tog"><input type="checkbox" data-show-cfg="tts" ${C.tts !== false ? 'checked' : ''}> 🔊 Press and hold a card to hear it read aloud</label>
+        <label class="field"><span>🔊 Reading speed</span>${sel('ttsRate', [['0.8', 'Slower'], ['1', 'Normal'], ['1.2', 'Faster'], ['1.5', 'Fast']])}</label>
         <label class="field tog show-tog"><input type="checkbox" data-show-cfg="thumbs" ${C.thumbs ? 'checked' : ''}> 🖼️ Show check / receipt pictures in payment lists</label>
       </div>`;
   }
@@ -2516,6 +2588,7 @@
       const before = lastW; lastW = innerWidth; if ((before < 640) === (innerWidth < 640)) return; // same phone/computer layout → nothing to rebuild
       const h = $('#view-home'); if (KEY && h) { delete h.dataset.sig; if (currentView() === 'home') renderHome(); }
     }, 300));
+    wireLongPress();
     // a file dropped where there's no drop box mustn't make the browser leave the app
     ['dragover', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => { if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files') && !e.defaultPrevented) { e.preventDefault(); if (ev === 'drop') toast('Open a payment, credit memo or note and drop the file in its 📎 box.'); } }));
     document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-done-box]')) { ui.doneOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-ncol]')) { const k = e.target.dataset.ncol; if (k.startsWith('g:')) { const O = nOpenCards(); if (e.target.open) O[k] = 1; else delete O[k]; } else { const C = nClosed(); if (e.target.open) delete C[k]; else C[k] = 1; } saveUi(); } }, true);
