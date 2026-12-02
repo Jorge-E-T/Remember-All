@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.02d';
+  const APP_VERSION = '2026.12.02f';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -472,6 +472,16 @@
       return d;
     } finally { URL.revokeObjectURL(url); }
   }
+  /* ---------- PHONE + ADDRESS: tap a number to call, an address for directions ---------- */
+  const isApple = /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) && (/iPad|iPhone|iPod/.test(navigator.userAgent) || navigator.maxTouchPoints > 1);
+  const telHref = (v) => { const d = String(v || '').replace(/(?!^\+)[^\d]/g, ''); return d.replace(/\D/g, '').length >= 3 ? 'tel:' + d : ''; };
+  const mapHref = (v) => { const a = String(v || '').trim(); return a ? (isApple ? 'https://maps.apple.com/?daddr=' : 'https://www.google.com/maps/dir/?api=1&destination=') + encodeURIComponent(a) : ''; };
+  const phoneHtml = (v) => { const h = telHref(v); return h ? `<a class="tlink" href="${esc(h)}">📞 ${esc(v)}</a>` : esc(v || ''); };
+  const addrHtml = (v) => { const h = mapHref(v); return h ? `<a class="tlink" href="${esc(h)}" target="_blank" rel="noopener noreferrer">📍 ${esc(v).replace(/\n/g, '<br>')}</a>` : ''; };
+  const contactBtns = (r) => `${r.phone && telHref(r.phone) ? `<a class="ic" href="${esc(telHref(r.phone))}" title="Call ${esc(r.phone)}" aria-label="Call ${esc(r.phone)}">📞</a>` : ''}${r.address ? `<a class="ic" href="${esc(mapHref(r.address))}" target="_blank" rel="noopener noreferrer" title="Directions to ${esc(r.address)}" aria-label="Directions">📍</a>` : ''}`;
+  const contactFields = (r) => `<label class="field"><span>📞 Phone</span><input name="phone" type="tel" inputmode="tel" autocomplete="off" value="${esc(r.phone || '')}" placeholder="(optional)"></label>
+      <label class="field"><span>📍 Address</span><input name="address" data-mic autocomplete="off" value="${esc(r.address || '')}" placeholder="(optional) street, city"></label>`;
+
   /* ---------- ATTACHMENTS: pictures + documents (Word, PDF, Excel…), drag & drop, synced ----------
      a picture = one record {id, data}; a document = {id, file:true, name, mime, size, parts:[ids]} + parts {id, part, d}
      (split so each piece fits the cloud's 1 MB limit) */
@@ -676,7 +686,8 @@
       <label class="field"><span>Remind me</span><select name="lead">${LEADS.map(([v, l]) => `<option value="${v}"${+(r.lead || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field"><span>Category</span>${catSelect(r.cat || '')}</label>
       <label class="field tog star-tog"><input type="checkbox" name="star" ${r.star ? 'checked' : ''}> ⭐ Important (shows first)</label>
-      <label class="field span-2"><span>Notes</span><textarea name="notes" data-mic rows="2" placeholder="Details, phone number, address…">${esc(r.notes || '')}</textarea></label>
+      ${contactFields(r)}
+      <label class="field span-2"><span>Notes</span><textarea name="notes" data-mic rows="2" placeholder="Details…">${esc(r.notes || '')}</textarea></label>
     </div>
     <div class="muted small" data-quick>Quick date: <button type="button" class="linklike" data-d="0">Today</button> · <button type="button" class="linklike" data-d="1">Tomorrow</button> · <button type="button" class="linklike" data-d="7">Next week</button> · <button type="button" class="linklike" data-wk>This week (range)</button> · <button type="button" class="linklike" data-d="">No date</button></div>
     <details class="more" open><summary>☑️ Checklist${steps.length ? ` (${steps.filter((x) => x.done).length}/${steps.length})` : ''}</summary>
@@ -736,7 +747,7 @@
     if (!ok) return;
     const f = (n) => F(n).value, sp = f('special');
     Object.assign(r, { title: f('title').trim(), special: sp, due: f('due'), end: !sp && f('due') && f('end') > f('due') ? f('end') : '', time: f('due') ? f('time') : '', scope: f('scope'),
-      repeat: sp ? 'yearly' : f('repeat'), notes: f('notes').trim(), lead: +f('lead') || 0, cat: f('cat') === '__new' ? '' : f('cat'), star: F('star').checked,
+      repeat: sp ? 'yearly' : f('repeat'), notes: f('notes').trim(), phone: f('phone').trim(), address: f('address').trim(), lead: +f('lead') || 0, cat: f('cat') === '__new' ? '' : f('cat'), star: F('star').checked,
       steps: steps.filter((x) => x.t.trim()).map((x) => ({ t: x.t.trim(), done: !!x.done })) });
     if (sp) { r.born = /^\d{4}$/.test(f('born').trim()) ? f('born').trim() : ''; let n = r.due; while (n < today()) n = nextDue(n, 'yearly'); r.due = n; if (!rec && r.scope === 'business' && !preset.scope) r.scope = 'personal'; }
     else delete r.born;
@@ -770,6 +781,7 @@
         <label class="field" data-cardf><span>Last 4 digits</span><input name="cardLast4" inputmode="numeric" maxlength="4" autocomplete="off" value="${esc(r.cardLast4 || '')}" placeholder="1234"></label>
         <label class="field"><span>Category</span>${catSelect(r.cat || '')}</label>
         <label class="field"><span>Memo</span><input name="memo" data-mic value="${esc(r.memo || '')}" placeholder="What it was for"></label>
+        ${contactFields(r)}
       </div><datalist id="dlParty">${parties.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
       <datalist id="dlBank">${[...new Set(D.pays.filter((p) => p.cardBank).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((p) => p.cardBank))].map((b) => `<option value="${esc(b)}">`).join('')}</datalist>
       <div data-att></div>`;
@@ -813,7 +825,7 @@
     let chk = !memoMode && st.method === 'check' ? f('checkNo') : '';
     if (!memoMode && st.method === 'check' && !chk && st.dir === 'out' && !rec) chk = nextCheck;
     Object.assign(r, { dir: st.dir, method: st.method, scope: st.scope, amount: round2(num(f('amount'))), date: f('date') || today(), party: f('party'), checkNo: chk, cardBank: !memoMode && st.method === 'card' ? f('cardBank') : '', cardLast4: !memoMode && st.method === 'card' ? f('cardLast4').replace(/\D/g, '').slice(-4) : '',
-      invoices: [...new Set($$('[data-inv] input', body).map((i) => i.value.trim().replace(/^#\s*/, '')).filter(Boolean))], memo: f('memo'), cat: f('cat') === '__new' ? '' : f('cat'), photos: attIds });
+      invoices: [...new Set($$('[data-inv] input', body).map((i) => i.value.trim().replace(/^#\s*/, '')).filter(Boolean))], memo: f('memo'), phone: f('phone').trim(), address: f('address').trim(), cat: f('cat') === '__new' ? '' : f('cat'), photos: attIds });
     if (memoMode) Object.assign(r, { type: 'memo', method: '', status: st.status || 'open', memoNo: f('memoNo') });
     keepScope(r.scope); upsert('pays', r);
     if (!rec) toast(memoMode ? `Credit memo ${money(r.amount)} saved` : `${st.dir === 'in' ? 'Received' : 'Paid'} ${money(r.amount)} logged`, 'ok');
@@ -1050,7 +1062,7 @@
     }
   }
   // how many items each list shows (0 = all) — Settings → 📋 What lists show
-  const SHOWDEF = { due: 0, dueWhat: 'all', mini: 0, pays: 6, events: 0, evDays: 60, bills: 0, thumbs: true, gDays: 7 };
+  const SHOWDEF = { tap: 'view', due: 0, dueWhat: 'all', mini: 0, pays: 6, events: 0, evDays: 60, bills: 0, thumbs: true, gDays: 7 };
   const showCfg = () => ({ ...SHOWDEF, ...((layout().show) || {}) });
   /** cut a list to n items with a "+N more" button that shows the rest (and "Show fewer" to fold it back) */
   function limited(key, arr, n, render) {
@@ -1104,7 +1116,7 @@
       <button type="button" class="check${r.bill && !r.done ? ' bill' : ''}" data-done="${esc(r.id)}" aria-label="${r.done ? 'Mark not done' : r.bill ? 'Pay this bill' : 'Mark done'}" title="${r.bill && !r.done ? 'Pay this bill' : r.done ? 'Mark not done' : 'Done'}">${r.done ? '✓' : r.bill ? '$' : ''}</button>
       <div class="main"><b data-edit="${esc(r.id)}">${esc(showTitle(r))}</b><span class="meta" data-edit="${esc(r.id)}">${meta}</span>${r.notes ? `<span class="notes" data-edit="${esc(r.id)}">${esc(r.notes)}</span>` : ''}
         ${steps.length && !r.done ? `<span class="steps">${steps.map((x, i) => `<label class="step${x.done ? ' ok' : ''}"><input type="checkbox" data-step="${esc(r.id)}|${i}" ${x.done ? 'checked' : ''}> ${esc(x.t)}</label>`).join('')}</span>` : ''}</div>
-      <span class="row-btns"><button type="button" class="ic star${r.star ? ' on' : ''}" data-star="${esc(r.id)}" title="${r.star ? 'Not important' : 'Important'}" aria-label="Important">${r.star ? '★' : '☆'}</button>
+      <span class="row-btns">${contactBtns(r)}<button type="button" class="ic star${r.star ? ' on' : ''}" data-star="${esc(r.id)}" title="${r.star ? 'Not important' : 'Important'}" aria-label="Important">${r.star ? '★' : '☆'}</button>
       ${!r.done && !r.special ? `<button type="button" class="ic" data-snooze="${esc(r.id)}" title="Snooze" aria-label="Snooze">⏰</button>` : ''}
       <button type="button" class="ic x" data-del="${esc(r.id)}" title="Delete" aria-label="Delete">✕</button></span></div>`;
   }
@@ -1166,14 +1178,14 @@
     const q = ui.pq.trim().toLowerCase();
     return realPays().filter(inScope(sc)).filter((p) => (ui.pMethod === 'all' || p.method === ui.pMethod) && (ui.pDir === 'all' || p.dir === ui.pDir) && inRange(p.date || '')
       && (!ui.pCat || ui.pCat === 'all' || (ui.pCat === '-' ? !p.cat : p.cat === ui.pCat))
-      && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat, p.cardBank, p.cardLast4, ...invList(p)].join(' ').toLowerCase().includes(q)))
+      && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat, p.cardBank, p.cardLast4, p.phone, p.address, ...invList(p)].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0));
   }
   function memoRow(p, showScope) {
     const sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length, open = p.status !== 'applied';
     return `<div class="row memo ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="Credit memo">📄</span>
       <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'Credit from' : 'Credit to'} ${esc(p.party || '—')}</b><span class="meta">Credit memo${p.memoNo ? ' #' + esc(p.memoNo) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
-      ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}
+      ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}${contactBtns(p)}
       <button type="button" class="mstat ${open ? 'open' : 'applied'}" data-mstat="${esc(p.id)}" title="Tap to mark ${open ? 'applied / used' : 'open'}">${open ? '○ Open' : '✓ Applied'}</button>
       <b class="amt">${money(p.amount)}</b>
       <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
@@ -1183,7 +1195,7 @@
     const m = METHODS[p.method] || METHODS.other, sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length;
     return `<div class="row ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="${m[1]}">${m[0]}</span>
       <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' ' + esc(cardTxt(p)) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
-      ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}
+      ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}${contactBtns(p)}
       <b class="amt">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b>
       <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
   }
@@ -1234,17 +1246,17 @@
        {t:'grp', sec, name, info:{k:v}}                       ← a card
        {t:'note', sec, grp, text, vals:{k:v}, extra:[{k,label,type}], links:[payId], photos, pin, resolved}
      ===================================================== */
-  const FTYPES = { text: 'Text', amount: 'Amount ($)', number: 'Number', date: 'Date', long: 'Long text', link: 'Web link' };
-  const FIELD_PRESETS = [['Amount', 'amount'], ['Invoice #', 'text'], ['Order #', 'text'], ['Date', 'date'], ['Qty', 'number'], ['Item', 'text'], ['Price', 'amount'], ['Link', 'link']];
-  const CARD_PRESETS = [['Contact', 'text'], ['Phone', 'text'], ['Email', 'text'], ['Account #', 'text'], ['Address', 'long'], ['Website', 'link']];
+  const FTYPES = { text: 'Text', amount: 'Amount ($)', number: 'Number', date: 'Date', long: 'Long text', link: 'Web link', phone: 'Phone (tap to call)', address: 'Address (tap for directions)' };
+  const FIELD_PRESETS = [['Phone', 'phone'], ['Address', 'address'], ['Amount', 'amount'], ['Invoice #', 'text'], ['Order #', 'text'], ['Date', 'date'], ['Qty', 'number'], ['Item', 'text'], ['Price', 'amount'], ['Link', 'link']];
+  const CARD_PRESETS = [['Contact', 'text'], ['Phone', 'phone'], ['Email', 'text'], ['Account #', 'text'], ['Address', 'address'], ['Website', 'link']];
   const N_ICONS = ['📝', '⚠️', '📦', '👤', '💡', '📘', '🎁', '🏠', '💼', '🧾', '🔧', '🚗', '💊', '🎓', '✈️', '🛒', '📌', '⭐'];
   const N_COLORS = ['#a3242f', '#c2571a', '#a87d00', '#2e7d4f', '#0f7c80', '#2b5fad', '#6b3fa0', '#5f6368'];
   const fk = () => 'f' + uid().slice(-7);
   const F = (label, type) => ({ k: fk(), label, type });
   const N_TEMPLATES = {
     blank: { label: 'Blank', icon: '📝', groupLabel: 'Cards', fields: [], cardFields: [], status: false, hint: 'Start from nothing' },
-    discrepancies: { label: 'Discrepancies', icon: '⚠️', color: '#c2571a', groupLabel: 'Companies', fields: [['Amount', 'amount'], ['Invoice #', 'text'], ['Order #', 'text'], ['Item', 'text']], cardFields: [['Contact', 'text'], ['Phone', 'text'], ['Account #', 'text']], status: true, statusWord: 'Resolved', hint: 'Wrong or missing items, by company' },
-    contacts: { label: 'Contacts', icon: '👤', color: '#2b5fad', groupLabel: 'People', fields: [], cardFields: [['Phone', 'text'], ['Email', 'text'], ['Address', 'long']], status: false, hint: 'People and how to reach them' },
+    discrepancies: { label: 'Discrepancies', icon: '⚠️', color: '#c2571a', groupLabel: 'Companies', fields: [['Amount', 'amount'], ['Invoice #', 'text'], ['Order #', 'text'], ['Item', 'text']], cardFields: [['Contact', 'text'], ['Phone', 'phone'], ['Address', 'address'], ['Account #', 'text']], status: true, statusWord: 'Resolved', hint: 'Wrong or missing items, by company' },
+    contacts: { label: 'Contacts', icon: '👤', color: '#2b5fad', groupLabel: 'People', fields: [], cardFields: [['Phone', 'phone'], ['Email', 'text'], ['Address', 'address']], status: false, hint: 'People and how to reach them' },
     ideas: { label: 'Ideas', icon: '💡', color: '#a87d00', groupLabel: 'Topics', fields: [], cardFields: [], status: true, statusWord: 'Done', hint: 'Thoughts to come back to' },
     howto: { label: 'Instructions', icon: '📘', color: '#0f7c80', groupLabel: 'Topics', fields: [['Step', 'long']], cardFields: [], status: false, hint: 'How to do things' },
     gifts: { label: 'Gift ideas', icon: '🎁', color: '#6b3fa0', groupLabel: 'People', fields: [['Idea', 'text'], ['Price', 'amount'], ['Link', 'link']], cardFields: [['Sizes', 'text']], status: true, statusWord: 'Bought', hint: 'Ideas for each person' },
@@ -1264,7 +1276,8 @@
   const noteFields = (n) => { const sec = nById(n.sec); return [...((sec && sec.fields) || []), ...(n.extra || [])]; };
   const fieldVal = (f, v) => v === undefined || v === '' ? '' : f.type === 'amount' ? money(v) : f.type === 'date' ? fmtDate(v, true) : String(v);
   const safeUrl = (u) => { const s = String(u || '').trim(); return /^https?:\/\//i.test(s) ? s : /^[\w-]+(\.[\w-]+)+(\/|$)/.test(s) ? 'https://' + s : ''; };
-  const valHtml = (f, v) => { const t = fieldVal(f, v); if (!t) return ''; if (f.type === 'link' && safeUrl(t)) return `<a href="${esc(safeUrl(t))}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>`; return esc(t).replace(/\n/g, '<br>'); };
+  const fKind = (f) => (f.type === 'phone' || (f.type === 'text' && /^(phone|tel|telephone|cell|mobile|fax)\b/i.test(f.label)) ? 'phone' : f.type === 'address' || ((f.type === 'text' || f.type === 'long') && /^(address|location|street)\b/i.test(f.label)) ? 'address' : f.type);
+  const valHtml = (f, v) => { const t = fieldVal(f, v); if (!t) return ''; if (fKind(f) === 'phone') return phoneHtml(t); if (fKind(f) === 'address') return addrHtml(t); if (f.type === 'link' && safeUrl(t)) return `<a href="${esc(safeUrl(t))}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>`; return esc(t).replace(/\n/g, '<br>'); };
   function noteHead(n) {
     const first = (n.text || '').split('\n')[0].trim();
     return first || noteFields(n).map((f) => fieldVal(f, (n.vals || {})[f.k])).filter(Boolean).join(' · ') || 'Note';
@@ -1299,7 +1312,7 @@
     const links = (n.links || []).length ? `<div class="nlinks">${n.links.map((id) => linkChip(id)).join('')}</div>` : '';
     const atts = (n.photos || []).length ? `<div class="natt">${photoThumb(n)}</div>` : '';
     return `<article class="nnote${done ? ' done' : ''}${n.pin ? ' pinned' : ''}">
-      <div class="nnote-main" data-nedit="${esc(n.id)}" title="Tap to edit">
+      <div class="nnote-main" data-nedit="${esc(n.id)}" title="Tap to open">
         ${showWhere ? `<div class="nwhere">${esc(sec ? sec.name : '')}${g ? ' › ' + esc(g.name) : ''}</div>` : ''}
         ${lines ? `<div class="nlines">${lines}</div>` : ''}${n.text ? `<p class="ntext">${esc(n.text).replace(/\n/g, '<br>')}</p>` : ''}${!lines && !n.text && !atts && !links ? '<p class="muted">(empty note)</p>' : ''}
       </div>${links}${atts}
@@ -1399,7 +1412,7 @@
     const body = document.createElement('div');
     const infoF = sec.cardFields || [];
     body.innerHTML = `<label class="field"><span>${esc(w)} name *</span><input name="gname" data-mic autocomplete="off" value="${esc(g.name)}" placeholder="Name"></label>
-      ${infoF.length ? `<div class="form-grid">${infoF.map((f) => `<label class="field${f.type === 'long' ? ' wide' : ''}"><span>${esc(f.label)}</span>${f.type === 'long' ? `<textarea data-gv="${esc(f.k)}" data-mic rows="2">${esc((g.info || {})[f.k] || '')}</textarea>` : `<input data-gv="${esc(f.k)}" ${f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : 'data-mic'} value="${esc((g.info || {})[f.k] ?? '')}">`}</label>`).join('')}</div>` : ''}
+      ${infoF.length ? `<div class="form-grid">${infoF.map((f) => `<label class="field${f.type === 'long' ? ' wide' : ''}"><span>${esc(f.label)}</span>${f.type === 'long' ? `<textarea data-gv="${esc(f.k)}" data-mic rows="2">${esc((g.info || {})[f.k] || '')}</textarea>` : `<input data-gv="${esc(f.k)}" ${f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : f.type === 'phone' ? 'type="tel" inputmode="tel"' : 'data-mic'} value="${esc((g.info || {})[f.k] ?? '')}">`}</label>`).join('')}</div>` : ''}
       <p class="muted small">${infoF.length ? 'This info stays at the top of the card.' : `Want a phone, contact or account # on every ${esc(w.toLowerCase())}?`} <button type="button" class="linklike small" data-to-sec>Change the ${esc(w.toLowerCase())} info sections</button></p>
       ${rec ? `<hr><button type="button" class="btn btn-sm btn-danger" data-gdel>🗑 Delete this ${esc(w.toLowerCase())} and its notes</button>` : ''}`;
     if (window.Voice) Voice.attach(body);
@@ -1508,7 +1521,7 @@
     const st = { sec: n.sec, grp: n.grp || '', extra: clone(n.extra || []), links: [...(n.links || [])], pickOpen: false };
     const body = document.createElement('div'), inner = document.createElement('div'), linkHost = document.createElement('div'), attHost = document.createElement('div');
     linkHost.className = 'field'; attHost.className = 'field'; body.append(inner, linkHost, attHost);
-    const fieldInput = (f, v, extra) => `<label class="field${f.type === 'long' ? ' wide' : ''}"><span>${esc(f.label)}${extra ? ` <button type="button" class="linklike small" data-xdel="${esc(f.k)}" title="Remove this section from this note">✕</button>` : ''}</span>${f.type === 'long' ? `<textarea data-fv="${esc(f.k)}" data-mic rows="2">${esc(v)}</textarea>` : `<input data-fv="${esc(f.k)}" ${f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : f.type === 'link' ? 'type="url" placeholder="https://…"' : 'data-mic'} value="${esc(v)}" ${f.type === 'amount' ? 'placeholder="0.00"' : ''}>`}</label>`;
+    const fieldInput = (f, v, extra) => `<label class="field${f.type === 'long' ? ' wide' : ''}"><span>${esc(f.label)}${extra ? ` <button type="button" class="linklike small" data-xdel="${esc(f.k)}" title="Remove this section from this note">✕</button>` : ''}</span>${f.type === 'long' ? `<textarea data-fv="${esc(f.k)}" data-mic rows="2">${esc(v)}</textarea>` : `<input data-fv="${esc(f.k)}" ${f.type === 'date' ? 'type="date"' : f.type === 'amount' || f.type === 'number' ? 'inputmode="decimal"' : f.type === 'link' ? 'type="url" placeholder="https://…"' : f.type === 'phone' ? 'type="tel" inputmode="tel"' : 'data-mic'} value="${esc(v)}" ${f.type === 'amount' ? 'placeholder="0.00"' : ''}>`}</label>`;
     const draw = () => {
       const sec = nById(st.sec) || nSecs()[0], w = cardWord(sec);
       const keepVals = {}; $$('[data-fv]', inner).forEach((i) => { keepVals[i.dataset.fv] = i.value; });
@@ -1576,6 +1589,92 @@
       ${pins.length ? limited('hnotes', pins, showCfg().due, (n) => { const s = nById(n.sec), g = n.grp && nById(n.grp); return `<div class="mini"><span>${esc((s && s.icon) || '★')}</span><span class="t" data-nedit="${esc(n.id)}">${esc(noteHead(n))}<small class="muted"> · ${esc(s ? s.name : '')}${g ? ' › ' + esc(g.name) : ''}</small></span></div>`; })
         : secs.length ? '<p class="muted small">Tap ☆ Home on a note to keep it here.</p>' : '<p class="muted small">No notes yet.</p>'}
       ${secs.length ? `<div class="chips">${secs.map((s) => { const c = nItems(s.id).filter((x) => !isDone(x)).length; return `<button type="button" class="chip" data-go="notes">${esc(s.icon || '📝')} ${esc(s.name)}${c ? ` <b>${c}</b>` : ''}</button>`; }).join('')}</div>` : ''}`;
+  }
+
+  /* ---------- READ VIEW: tapping an entry shows it written out; the text boxes appear only after ✎ Edit ---------- */
+  const tapViews = () => showCfg().tap !== 'edit';
+  const vLine = (label, html) => (html ? `<div class="nline"><span class="nlab">${esc(label)}</span><span class="nval">${html}</span></div>` : '');
+  const vText = (t) => (t ? `<p class="vtext">${esc(t).replace(/\n/g, '<br>')}</p>` : '');
+  function vAtts(rec) {
+    const ids = (rec.photos || []).filter((x) => D.photos[x]); const miss = (rec.photos || []).length - ids.length;
+    if (!ids.length && !miss) return '';
+    return `<div class="vatts">${ids.map((x, i) => { const r = D.photos[x]; return r.file
+      ? `<span class="att-file"><button type="button" class="linklike" data-vatt="${i}">${fileIcon(r.name)} <b>${esc(r.name)}</b></button><em>${kb(r.size || 0)}</em><button type="button" class="att-mini" data-vatt="${i}" title="View" aria-label="View">👁</button><button type="button" class="att-mini" data-vdl="${esc(x)}" title="Download" aria-label="Download">⬇</button></span>`
+      : `<button type="button" class="vpic" data-vatt="${i}" title="View picture"><img src="${r.data}" alt="Picture ${i + 1}"></button>`; }).join('')}${miss ? `<span class="muted small">⏳ ${miss} still arriving</span>` : ''}</div>`;
+  }
+  function viewBody(kind, r) {
+    const sc = SCOPES[r.scope] || SCOPES.business;
+    if (kind === 'todo') {
+      const steps = r.steps || [], kindTxt = r.special === 'birthday' ? '🎂 Birthday' : r.special === 'anniversary' ? '💍 Anniversary' : r.bill ? '💵 Bill' : '';
+      return `<div class="vhead"><h2 class="vtitle${r.done ? ' done' : ''}">${r.star ? '★ ' : ''}${esc(showTitle(r))}</h2>${kindTxt ? `<span class="vtag">${kindTxt}</span>` : ''}${r.done ? '<span class="vtag ok">✓ Done</span>' : ''}</div>
+        <div class="nlines">${vLine('When', r.due ? esc(fmtDue(r)) : '<span class="muted">Anytime</span>')}${vLine('Repeats', r.repeat && r.repeat !== 'none' && !r.special ? esc(REPEATS[r.repeat]) : '')}
+          ${vLine('Remind me', r.lead !== undefined && r.lead !== '' && r.lead !== null ? esc((LEADS.find((x) => x[0] === +r.lead) || [0, r.lead + ' days before'])[1]) : '')}
+          ${r.bill ? vLine('Amount', r.bill.amount ? money(r.bill.amount) : '') + vLine('Pay to', esc(r.bill.party || '')) + vLine('Pay by', esc((METHODS[r.bill.method] || [])[1] || '')) : ''}
+          ${vLine('Phone', r.phone ? phoneHtml(r.phone) : '')}${vLine('Address', addrHtml(r.address))}
+          ${vLine('Category', esc(r.cat || ''))}${vLine('For', `${sc[0]} ${sc[1]}`)}${r.done && r.doneAt ? vLine('Finished', esc(shortDate(r.doneAt))) : ''}</div>
+        ${steps.length ? `<div class="vsteps">${steps.map((x, i) => `<label class="step${x.done ? ' ok' : ''}"><input type="checkbox" data-vstep="${i}" ${x.done ? 'checked' : ''}> ${esc(x.t)}</label>`).join('')}</div>` : ''}
+        ${vText(r.notes)}`;
+    }
+    if (kind === 'pay' || kind === 'memo') {
+      const memo = isMemo(r), notes = linkedNotes(r.id);
+      return `<div class="vhead"><h2 class="vtitle">${memo ? (r.dir === 'in' ? 'Credit from ' : 'Credit to ') : r.dir === 'in' ? 'Received from ' : 'Paid to '}${esc(r.party || '—')}</h2>
+          <span class="vamt ${r.dir === 'in' ? 'in' : 'out'}">${memo ? '' : r.dir === 'in' ? '+' : '−'}${money(r.amount)}</span>${memo ? `<span class="vtag ${r.status === 'applied' ? 'ok' : ''}">${r.status === 'applied' ? '✓ Applied' : '○ Open'}</span>` : ''}</div>
+        <div class="nlines">${vLine('Date', esc(fmtDate(r.date || today(), true)))}
+          ${memo ? vLine('Credit memo #', esc(r.memoNo || '')) : vLine('Paid by', esc(`${(METHODS[r.method] || METHODS.other)[0]} ${(METHODS[r.method] || METHODS.other)[1]}`)) + vLine('Check #', r.method === 'check' ? esc(r.checkNo || '') : '') + vLine('Card', esc(cardTxt(r)))}
+          ${vLine(invList(r).length > 1 ? 'Invoices' : 'Invoice', esc(invList(r).map((x) => '#' + x).join(', ')))}${vLine('Phone', r.phone ? phoneHtml(r.phone) : '')}${vLine('Address', addrHtml(r.address))}${vLine('Category', esc(r.cat || ''))}${vLine('For', `${sc[0]} ${sc[1]}`)}</div>
+        ${vText(r.memo)}${vAtts(r)}
+        ${notes.length ? `<div class="nlinks"><span class="muted small">📝 In Notes:</span>${notes.map((n) => `<span class="nlink"><button type="button" class="linklike" data-vgo="note:${esc(n.id)}">${esc(noteHead(n))}</button></span>`).join('')}</div>` : ''}`;
+    }
+    // note
+    const sec = nById(r.sec), g = r.grp && nById(r.grp), done = isDone(r);
+    const lines = noteFields(r).map((f) => vLine(f.label, valHtml(f, (r.vals || {})[f.k]))).join('');
+    return `<div class="vhead"><span class="vcrumb">${esc((sec && sec.icon) || '📝')} ${esc(sec ? sec.name : '')}</span>${g ? `<b class="nbadge" style="--h:${hue(g.name)}">${esc(g.name)}</b>` : ''}${done ? `<span class="vtag ok">✓ ${esc(statusWord(sec))}</span>` : ''}${r.pin ? '<span class="vtag">★ On Home</span>' : ''}</div>
+      ${lines ? `<div class="nlines">${lines}</div>` : ''}${vText(r.text)}
+      ${(r.links || []).length ? `<div class="nlinks"><span class="muted small">🔗</span>${r.links.map((id) => { const p = D.pays.find((x) => x.id === id); return `<span class="nlink${p ? '' : ' gone'}">${p ? `<button type="button" class="linklike" data-vgo="pay:${esc(id)}">${esc(payLabel(p))}</button>` : '(deleted)'}</span>`; }).join('')}</div>` : ''}
+      ${vAtts(r)}<p class="muted small">Added ${esc(shortDate(r.createdAt))}${r.updatedAt && r.createdAt && r.updatedAt - r.createdAt > 60000 ? ' · edited ' + esc(shortDate(r.updatedAt)) : ''}</p>`;
+  }
+  const findRec = (kind, id) => (kind === 'todo' ? D.todos.find((x) => x.id === id) : kind === 'note' ? nById(id) : D.pays.find((x) => x.id === id));
+  // tap an entry: show it (or go straight to editing, if that's the setting)
+  function openEntry(kind, rec, force) {
+    if (!rec) return;
+    if (kind === 'pay' && isMemo(rec)) kind = 'memo';
+    if (!force && !tapViews()) { (kind === 'todo' ? todoDialog : kind === 'note' ? noteDialog : payDialog)(rec); return; }
+    viewEntry(kind, rec.id);
+  }
+  async function viewEntry(kind, id) {
+    for (let guard = 0; guard < 50; guard++) {
+      const r = findRec(kind, id); if (!r) return;
+      const body = document.createElement('div'); body.className = 'vview';
+      body.innerHTML = viewBody(kind, r);
+      body.addEventListener('click', (e) => {
+        const a = e.target.closest('[data-vatt]'); if (a) { viewAtts((r.photos || []).filter((x) => D.photos[x]), +a.dataset.vatt); return; }
+        const d = e.target.closest('[data-vdl]'); if (d) { const it = attItem(d.dataset.vdl, 0), b = it && it.blob(); if (b) download(b, it.name); else toast('Still arriving — try again in a moment.', 'err'); return; }
+        const go = e.target.closest('[data-vgo]'); if (go) closeModal('go:' + go.dataset.vgo);
+      });
+      body.addEventListener('change', (e) => { const s = e.target.closest('[data-vstep]'); if (s) { const c = clone(findRec('todo', id)); c.steps[+s.dataset.vstep].done = s.checked; upsert('todos', c); s.closest('.step').classList.toggle('ok', s.checked); } });
+      const B = [{ label: 'Close', value: null, cls: 'btn-ghost' }, { label: '🗑', value: 'del', cls: 'btn-ghost vdel' }];
+      if (kind === 'todo') B.push({ label: r.star ? '★' : '☆', value: 'star', cls: 'btn-ghost' }, ...(!r.done && !r.special ? [{ label: '⏰ Snooze', value: 'snooze', cls: '' }] : []), { label: r.done ? '↺ Not done' : r.bill ? '💵 Pay' : '✓ Done', value: 'done', cls: '' });
+      if (kind === 'memo') B.push({ label: r.status === 'applied' ? '○ Mark open' : '✓ Applied', value: 'mstat', cls: '' });
+      if (kind === 'note') { B.push({ label: r.pin ? '★ Off Home' : '☆ Home', value: 'pin', cls: 'btn-ghost' }); if (hasStatus(nById(r.sec))) B.push({ label: isDone(r) ? '↺ Reopen' : '✓ ' + statusWord(nById(r.sec)), value: 'res', cls: '' }); }
+      B.push({ label: '✎ Edit', value: 'edit', cls: 'btn-primary' });
+      const v = await modal({ title: kind === 'todo' ? '🔮 Reminder' : kind === 'pay' ? '💵 Payment' : kind === 'memo' ? '📄 Credit memo' : '📝 Note', body, buttons: B });
+      if (!v) return;
+      const cur = findRec(kind, id); if (!cur) return;
+      if (v === 'edit') {
+        await (kind === 'todo' ? todoDialog : kind === 'note' ? noteDialog : payDialog)(cur);
+        await new Promise((res) => setTimeout(res, 80));
+        if (!$('#modal').classList.contains('hidden')) return; // the editor opened something else (e.g. Edit this title)
+        continue;
+      }
+      if (v === 'del') { remove(kind === 'todo' ? 'todos' : kind === 'note' ? 'notes' : 'pays', cur, kind === 'todo' ? 'Reminder' : kind === 'note' ? 'Note' : kind === 'memo' ? 'Credit memo' : 'Payment'); return; }
+      if (v === 'star') upsert('todos', { ...clone(cur), star: !cur.star });
+      if (v === 'snooze') { snoozeDialog(id); return; }
+      if (v === 'done') { if (cur.bill && !cur.done) { payBill(cur); return; } toggleDone(id); }
+      if (v === 'mstat') upsert('pays', { ...clone(cur), status: cur.status === 'applied' ? 'open' : 'applied' });
+      if (v === 'pin') upsert('notes', { ...clone(cur), pin: !cur.pin });
+      if (v === 'res') upsert('notes', { ...clone(cur), resolved: !cur.resolved });
+      if (String(v).startsWith('go:')) { const [, k, x] = String(v).split(':'); kind = k === 'note' ? 'note' : (D.pays.find((p) => p.id === x) && isMemo(D.pays.find((p) => p.id === x))) ? 'memo' : 'pay'; id = x; }
+    }
   }
 
   /* ---------- CREDIT MEMOS (kept with payments, but never counted as payments) ---------- */
@@ -1728,9 +1827,9 @@
       const q = $('#sq', body).value.trim().toLowerCase(), box = $('#sres', body);
       if (!q) { box.innerHTML = '<p class="muted small">Type a word, a name, an amount or a check number.</p>'; return; }
       const words = q.split(/\s+/), hit = (txt) => words.every((w) => txt.toLowerCase().includes(w));
-      const T = D.todos.filter((r) => hit([r.title, r.notes, r.cat, (r.steps || []).map((x) => x.t).join(' '), r.bill && r.bill.party, r.due, fmtDue(r), r.special].join(' ')))
+      const T = D.todos.filter((r) => hit([r.title, r.notes, r.phone, r.address, r.cat, (r.steps || []).map((x) => x.t).join(' '), r.bill && r.bill.party, r.due, fmtDue(r), r.special].join(' ')))
         .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || String(a.due || '9').localeCompare(String(b.due || '9'))).slice(0, 25);
-      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4, p.memoNo, isMemo(p) ? 'credit memo' : '', ...invList(p)].join(' ')))
+      const P = D.pays.filter((p) => hit([p.party, p.memo, p.cat, p.checkNo, '#' + p.checkNo, p.amount, money(p.amount), p.date, fmtDate(p.date || today(), true), (METHODS[p.method] || [])[1], p.cardBank, p.cardLast4, p.memoNo, p.phone, p.address, isMemo(p) ? 'credit memo' : '', ...invList(p)].join(' ')))
         .sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
       const N = D.notes.filter((n) => n.t === 'note' && hit([n.text, (nById(n.sec) || {}).name, (n.grp && nById(n.grp) || {}).name, ...Object.values(n.vals || {}), ...Object.values((n.grp && (nById(n.grp) || {}).info) || {})].join(' '))).slice(0, 25);
       const NC = D.notes.filter((r) => (r.t === 'grp' || r.t === 'sec') && hit([r.name, r.groupLabel, ...Object.values(r.info || {})].join(' '))).slice(0, 15);
@@ -1750,9 +1849,9 @@
     body.addEventListener('input', run);
     body.addEventListener('click', (e) => {
       const t = e.target.closest('[data-s-todo]'), p = e.target.closest('[data-s-pay]');
-      if (t) { const r = D.todos.find((x) => x.id === t.dataset.sTodo); closeModal(null); setTimeout(() => todoDialog(r), 30); }
-      if (p) { const r = D.pays.find((x) => x.id === p.dataset.sPay); closeModal(null); setTimeout(() => payDialog(r), 30); }
-      const nn = e.target.closest('[data-s-note]'); if (nn) { const r = nById(nn.dataset.sNote); closeModal(null); setTimeout(() => noteDialog(r), 30); }
+      if (t) { const r = D.todos.find((x) => x.id === t.dataset.sTodo); closeModal(null); setTimeout(() => openEntry('todo', r), 30); }
+      if (p) { const r = D.pays.find((x) => x.id === p.dataset.sPay); closeModal(null); setTimeout(() => openEntry('pay', r), 30); }
+      const nn = e.target.closest('[data-s-note]'); if (nn) { const r = nById(nn.dataset.sNote); closeModal(null); setTimeout(() => openEntry('note', r), 30); }
       const nc = e.target.closest('[data-s-ncard]'); if (nc) { const r = nById(nc.dataset.sNcard); closeModal(null); if (r) { const sid = r.t === 'sec' ? r.id : r.sec; delete nClosed()['s:' + sid]; if (r.t === 'grp') nOpenCards()['g:' + sid + ':' + r.id] = 1; saveUi(); show('notes'); setTimeout(() => { const el = document.querySelector(`[data-ncol="${r.t === 'grp' ? 'g:' + sid + ':' + r.id : 's:' + sid}"]`); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80); } }
       const fl = e.target.closest('[data-s-file]'); if (fl) { openFile(fl.dataset.sFile); }
       const g = e.target.closest('[data-s-g]'); if (g) { closeModal(null); ui.calSel = g.dataset.sG; ui.calMonth = g.dataset.sG.slice(0, 7); saveUi(); show(layout().hidden.includes('cal') ? 'home' : 'cal'); }
@@ -1956,6 +2055,7 @@
         <label class="field"><span>🎉 Home · Holidays & birthdays — how far ahead</span>${sel('evDays', [[30, '30 days'], [60, '60 days'], [90, '3 months'], [180, '6 months'], [366, '1 year']])}</label>
         <label class="field"><span>🔁 Payments · Bills to pay</span>${sel('bills', N([[8, '8']]))}</label>
         <label class="field"><span>📅 Home · Coming up — Google Calendar events</span>${sel('gDays', [[0, 'Don’t show'], [1, 'Today'], [3, 'Next 3 days'], [7, 'Next 7 days'], [14, 'Next 2 weeks'], [30, 'Next 30 days']])}</label>
+        <label class="field"><span>👆 When I tap a reminder, payment, credit memo or note</span>${sel('tap', [['view', 'Show it first (✎ Edit to change it)'], ['edit', 'Open it for editing right away']])}</label>
         <label class="field tog show-tog"><input type="checkbox" data-show-cfg="thumbs" ${C.thumbs ? 'checked' : ''}> 🖼️ Show check / receipt pictures in payment lists</label>
       </div>`;
   }
@@ -2212,8 +2312,8 @@
       if ((b = t.closest('[data-done]'))) { toggleDone(b.dataset.done); return; }
       if ((b = t.closest('[data-del]'))) { const r = D.todos.find((x) => x.id === b.dataset.del); if (r) remove('todos', r, 'Reminder'); return; }
       if ((b = t.closest('[data-pdel]'))) { const r = D.pays.find((x) => x.id === b.dataset.pdel); if (r) remove('pays', r, isMemo(r) ? 'Credit memo' : 'Payment'); return; }
-      if ((b = t.closest('[data-edit]'))) { const r = D.todos.find((x) => x.id === b.dataset.edit); if (r) todoDialog(r); return; }
-      if ((b = t.closest('[data-pedit]'))) { const r = D.pays.find((x) => x.id === b.dataset.pedit); if (r) payDialog(r); return; }
+      if ((b = t.closest('[data-edit]'))) { openEntry('todo', D.todos.find((x) => x.id === b.dataset.edit)); return; }
+      if ((b = t.closest('[data-pedit]'))) { openEntry('pay', D.pays.find((x) => x.id === b.dataset.pedit)); return; }
       if ((b = t.closest('[data-new-pay]'))) { payDialog(null, b.dataset.newPay === 'in' ? 'in' : 'out', ui.pMode === 'business' || ui.pMode === 'personal' ? ui.pMode : undefined); return; }
       if (t.closest('[data-new-todo]')) { todoDialog(null); return; }
       if ((b = t.closest('[data-star]'))) { const r = D.todos.find((x) => x.id === b.dataset.star); if (r) upsert('todos', { ...clone(r), star: !r.star }); return; }
@@ -2266,13 +2366,13 @@
       if (t.closest('[data-nsec-new]')) { sectionDialog(null); return; }
       if ((b = t.closest('[data-nsec-edit]'))) { e.preventDefault(); sectionDialog(nById(b.dataset.nsecEdit)); return; }
       if ((b = t.closest('[data-nnew]'))) { e.preventDefault(); noteDialog(null, b.dataset.nnew || undefined, b.dataset.grp || ''); return; }
-      if ((b = t.closest('[data-nedit]'))) { const r = nById(b.dataset.nedit); if (r) noteDialog(r); return; }
+      if ((b = t.closest('[data-nedit]'))) { if (b.classList.contains('nact')) { const r = nById(b.dataset.nedit); if (r) noteDialog(r); } else openEntry('note', nById(b.dataset.nedit)); return; }
       if ((b = t.closest('[data-nres]'))) { const r = nById(b.dataset.nres); if (r) upsert('notes', { ...clone(r), resolved: !r.resolved }); return; }
       if ((b = t.closest('[data-npin]'))) { const r = nById(b.dataset.npin); if (r) { upsert('notes', { ...clone(r), pin: !r.pin }); toast(r.pin ? 'Removed from Home' : 'Pinned to Home ★', 'ok'); } return; }
       if ((b = t.closest('[data-ndel]'))) { const r = nById(b.dataset.ndel); if (r) remove('notes', r, 'Note'); return; }
       if ((b = t.closest('[data-npick]'))) { ui.nPick = { ...(ui.nPick || {}), [b.dataset.npick]: b.dataset.v }; saveUi(); refresh(); return; }
       if ((b = t.closest('[data-ncard-edit]'))) { const g = nById(b.dataset.ncardEdit); if (g) cardDialog(g); return; }
-      if ((b = t.closest('[data-nlink-open]'))) { const r = D.pays.find((x) => x.id === b.dataset.nlinkOpen); if (r) payDialog(r); else toast('That payment was deleted.'); return; }
+      if ((b = t.closest('[data-nlink-open]'))) { const r = D.pays.find((x) => x.id === b.dataset.nlinkOpen); if (r) openEntry('pay', r); else toast('That payment was deleted.'); return; }
       if ((b = t.closest('[data-ngrp-add]'))) { e.preventDefault(); groupAddDialog(b.dataset.ngrpAdd); return; }
       if ((b = t.closest('[data-ncol-all]'))) { const O = nOpenCards(), C = nClosed(); nSecs().forEach((x) => { delete C['s:' + x.id]; [...nGrps(x.id).map((g) => g.id), ''].forEach((gid) => { if (b.dataset.ncolAll === '1') delete O['g:' + x.id + ':' + gid]; else O['g:' + x.id + ':' + gid] = 1; }); }); saveUi(); refresh(); return; }
       if ((b = t.closest('[data-new-memo]'))) { payDialog(null, b.dataset.newMemo === 'out' ? 'out' : 'in', ui.mMode === 'business' || ui.mMode === 'personal' ? ui.mMode : undefined, undefined, false, { type: 'memo', method: '', status: 'open' }); return; }
