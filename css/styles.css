@@ -695,3 +695,14 @@ a.tlink { color: #2b5fad; text-decoration: none; font-weight: 600; }
 a.tlink:hover { text-decoration: underline; }
 [data-theme="dark"] a.tlink { color: #8fb3ff; }
 .row-btns a.ic, .row a.ic { text-decoration: none; display: inline-grid; place-items: center; }
+/* ---- custom fields ---- */
+.bf-off { display: none !important; }
+.fblock { padding: 2px 0; border-bottom: 1px dashed rgba(0,0,0,.06); }
+.frow.fsub { padding-left: 24px; margin-top: 0; }
+.frow.fsub input { font-size: 13px; }
+.cf-tabs { margin: 6px 0 4px; flex-wrap: wrap; }
+.cf-bi { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.cf-titles { display: flex; flex-direction: column; gap: 4px; }
+.field.fcheck { justify-content: flex-end; }
+.fblock .frow select, [data-cfields] .frow select, [data-nfields] .frow select { flex: 0 0 220px; width: 220px; }
+@media (max-width: 640px) { .fblock .frow { flex-wrap: wrap; } .fblock .frow input[data-fl] { flex: 1 1 100%; } .fblock .frow select { flex: 1 1 auto; width: auto; } }
