@@ -664,3 +664,34 @@ h4.nh { margin: 14px 0 4px; }
 .ncard > summary .nchev { margin-top: 12px; }
 .att-ic { width: auto !important; padding: 0 8px; gap: 4px; display: inline-flex; align-items: center; border-radius: 8px; background: rgba(0,0,0,.04); }
 .att-n { font-size: 12.5px; font-weight: 600; }
+/* ---- read view (tap an entry) ---- */
+.vview { display: flex; flex-direction: column; gap: 12px; }
+.vhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.vtitle { margin: 0; font-size: 21px; line-height: 1.3; flex: 1 1 100%; }
+.vtitle.done { text-decoration: line-through; opacity: .6; }
+.vamt { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.vamt.in { color: #2e7d4f; } .vamt.out { color: #a3242f; }
+.vtag { font-size: 12.5px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(0,0,0,.06); }
+.vtag.ok { background: rgba(46,125,79,.12); color: #2e7d4f; }
+.vcrumb { font-weight: 700; opacity: .8; }
+.vview .nlines { gap: 6px 18px; }
+.vview .nlab { font-size: 13.5px; }
+.vtext { margin: 0; line-height: 1.6; white-space: normal; padding: 10px 12px; border-radius: 10px; background: rgba(0,0,0,.035); }
+.vsteps { display: flex; flex-direction: column; gap: 4px; }
+.vatts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.vpic { border: 0; padding: 0; background: none; cursor: zoom-in; border-radius: 10px; overflow: hidden; }
+.vpic img { display: block; height: 84px; width: auto; max-width: 160px; object-fit: cover; border-radius: 10px; }
+#modalFoot .vdel { margin-right: auto; }
+[data-theme="dark"] .vtext { background: rgba(255,255,255,.05); }
+[data-theme="dark"] .vtag { background: rgba(255,255,255,.08); }
+@media (max-width: 640px) {
+  #modalFoot { flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  #modalFoot .btn { flex: 1 1 auto; }
+  #modalFoot .btn-primary { flex: 1 1 100%; order: 9; }
+  #modalFoot .vdel { flex: 0 0 auto; margin-right: 0; }
+}
+/* phone + address links */
+a.tlink { color: #2b5fad; text-decoration: none; font-weight: 600; }
+a.tlink:hover { text-decoration: underline; }
+[data-theme="dark"] a.tlink { color: #8fb3ff; }
+.row-btns a.ic, .row a.ic { text-decoration: none; display: inline-grid; place-items: center; }
