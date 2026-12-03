@@ -712,3 +712,22 @@ a.tlink:hover { text-decoration: underline; }
 .tts-reading { outline: 2px solid #2b5fad; outline-offset: 2px; border-radius: 10px; }
 .tts-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 1100; border: 0; border-radius: 999px; padding: 10px 18px; background: #1f3f78; color: #fff; font: inherit; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.3); cursor: pointer; animation: ttsPulse 1.6s ease-in-out infinite; }
 @keyframes ttsPulse { 50% { box-shadow: 0 6px 26px rgba(43,95,173,.6); } }
+/* attachments / call / directions: their own line at the end of a row, so the text keeps its full width */
+.row { flex-wrap: wrap; }
+.row > .main { flex: 1 1 0; min-width: 0; }
+.row-att { flex: 1 1 100%; order: 99; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 44px; margin-top: -4px; }
+.row-att .ph-thumb, .row-att .ic { flex: none; }
+.row .main b, .row .main .meta, .row .main .notes { overflow-wrap: anywhere; }
+@media (max-width: 640px) { .row-att { padding-left: 38px; } }
+/* pop-ups: the page behind never scrolls */
+html.locked, html.locked body { overflow: hidden; overscroll-behavior: none; }
+.modal, .v-body, .modal-wrap { overscroll-behavior: contain; }
+/* PDF viewer */
+.v-pdfbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin-bottom: 10px; border-radius: 999px; background: rgba(0,0,0,.55); align-self: center; }
+.v-pdfbar span { min-width: 44px; text-align: center; font-size: 13px; }
+.v-pdfbar .v-pages { opacity: .7; }
+.v-pdf { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; }
+.v-page { background: #fff; box-shadow: 0 4px 18px rgba(0,0,0,.45); border-radius: 3px; max-width: none; }
+.v-body { align-items: stretch; }
+.v-body > .v-img, .v-body > .v-doc, .v-body > .v-text, .v-body > .v-cant, .v-body > .v-wait { align-self: center; }
+@media (max-width: 640px) { .v-pill .vt { display: none; } .v-name { font-size: 14px; } }
