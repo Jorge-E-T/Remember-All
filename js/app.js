@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.02i';
+  const APP_VERSION = '2026.12.02j';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -40,6 +40,19 @@
     setTimeout(() => el.remove(), (action && action.ms) || (action ? 7000 : 3200));
   }
   let modalResolve = null;
+  // while a pop-up is open the page behind it stays put (no scrolling, no taps)
+  let lockN = 0, lockY = 0;
+  function lockScroll() {
+    if (lockN++) return;
+    lockY = window.scrollY; const b = document.body.style;
+    b.position = 'fixed'; b.top = -lockY + 'px'; b.left = '0'; b.right = '0'; b.width = '100%';
+    document.documentElement.classList.add('locked');
+  }
+  function unlockScroll() {
+    if (!lockN || --lockN) return;
+    const b = document.body.style; b.position = ''; b.top = ''; b.left = ''; b.right = ''; b.width = '';
+    document.documentElement.classList.remove('locked'); window.scrollTo(0, lockY);
+  }
   function modal({ title, body, buttons = [] }) {
     return new Promise((resolve) => {
       if (modalResolve) { const r = modalResolve; modalResolve = null; r(null); }
@@ -55,11 +68,12 @@
         };
         foot.appendChild(el);
       });
-      $('#modal').classList.remove('hidden'); modalResolve = resolve;
+      if ($('#modal').classList.contains('hidden')) lockScroll();
+      $('#modal').classList.remove('hidden'); modalResolve = resolve; $('#modalBody').scrollTop = 0;
       setTimeout(() => { const f = $('input:not([type=checkbox]), select, textarea', b); if (f && matchMedia('(min-width: 641px)').matches) f.focus(); }, 30);
     });
   }
-  function closeModal(v) { $('#modal').classList.add('hidden'); const r = modalResolve; modalResolve = null; if (r) r(v); }
+  function closeModal(v) { if (!$('#modal').classList.contains('hidden')) { $('#modal').classList.add('hidden'); unlockScroll(); } const r = modalResolve; modalResolve = null; if (r) r(v); }
   const confirmBox = (title, msg, ok = 'OK', danger = false) => modal({ title, body: `<p>${msg}</p>`, buttons: [{ label: 'Cancel', value: false, cls: 'btn-ghost' }, { label: ok, value: true, cls: danger ? 'btn-danger' : 'btn-primary' }] }).then((v) => v === true);
 
   /* =====================================================
@@ -517,16 +531,43 @@
     return { pic, name: pic ? `Picture ${i + 1}.jpg` : r.name || 'file', mime: pic ? 'image/jpeg' : r.mime, size: r.size, data: pic ? r.data : null,
       blob: () => (pic ? dataUrlBlob(r.data, 'image/jpeg') : r.parts ? fileBlob(r.id) : r.data ? dataUrlBlob(r.data, r.mime) : null) };
   }
+  // PDF: draw every page with PDF.js (works on phones, where browsers can't show a PDF inside the app)
+  async function showPdf(body, blob, ov) {
+    const L = await loadLib('lib/viewers/pdf.min.js', 'pdfjsLib');
+    L.GlobalWorkerOptions.workerSrc = 'lib/viewers/pdf.worker.min.js';
+    const doc = await L.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+    let zoom = 1;
+    body.innerHTML = `<div class="v-pdfbar"><button type="button" class="v-btn" data-pz="-">−</button><span data-pzl>Fit</span><button type="button" class="v-btn" data-pz="+">＋</button><span class="v-pages">${doc.numPages} page${doc.numPages === 1 ? '' : 's'}</span></div><div class="v-pdf"></div>`;
+    const wrap = body.querySelector('.v-pdf');
+    const draw = async () => {
+      wrap.innerHTML = ''; const avail = Math.min(body.clientWidth - 24, 1100), dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const pages = [];
+      for (let i = 1; i <= doc.numPages; i++) { const c = document.createElement('canvas'); c.className = 'v-page'; c.dataset.p = i; wrap.appendChild(c); pages.push(c); }
+      const render = async (c) => {
+        if (c.dataset.done) return; c.dataset.done = 1;
+        const pg = await doc.getPage(+c.dataset.p), base = pg.getViewport({ scale: 1 }), scale = (avail / base.width) * zoom, vp = pg.getViewport({ scale: scale * dpr });
+        c.width = vp.width; c.height = vp.height; c.style.width = Math.round(vp.width / dpr) + 'px'; c.style.height = Math.round(vp.height / dpr) + 'px';
+        await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      };
+      // size every page first (so scrolling is steady), then draw the ones on screen
+      const p1 = (await doc.getPage(1)).getViewport({ scale: 1 }), w = (avail * zoom), h = w * (p1.height / p1.width);
+      pages.forEach((c) => { c.style.width = Math.round(w) + 'px'; c.style.height = Math.round(h) + 'px'; });
+      const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) render(e.target); }), { root: body, rootMargin: '600px 0px' });
+      pages.forEach((c) => io.observe(c));
+    };
+    body.querySelector('.v-pdfbar').onclick = (e) => { const b = e.target.closest('[data-pz]'); if (!b) return; zoom = Math.min(4, Math.max(0.5, zoom * (b.dataset.pz === '+' ? 1.25 : 0.8))); body.querySelector('[data-pzl]').textContent = Math.abs(zoom - 1) < 0.01 ? 'Fit' : Math.round(zoom * 100) + '%'; draw(); };
+    await draw();
+  }
   function viewAtts(list, start = 0) {
     const items = list.map(attItem).filter(Boolean); if (!items.length) { toast('That hasn’t arrived on this device yet.', 'err'); return; }
     let i = Math.min(start, items.length - 1), url = null;
-    const ov = document.createElement('div'); ov.className = 'viewer'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+    const ov = document.createElement('div'); ov.className = 'viewer'; lockScroll(); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
     ov.innerHTML = `<div class="v-bar"><button type="button" class="v-btn" data-v-prev aria-label="Previous">‹</button><span class="v-name"></span><button type="button" class="v-btn" data-v-next aria-label="Next">›</button>
-      <span class="v-sp"></span><button type="button" class="v-btn v-pill" data-v-tab title="Open in a new browser tab">↗ New tab</button><button type="button" class="v-btn v-pill" data-v-dl>⬇ Download</button><button type="button" class="v-btn" data-v-close aria-label="Close">✕</button></div>
+      <span class="v-sp"></span><button type="button" class="v-btn v-pill" data-v-tab title="Open in a new browser tab">↗<span class="vt"> New tab</span></button><button type="button" class="v-btn v-pill" data-v-dl title="Download">⬇<span class="vt"> Download</span></button><button type="button" class="v-btn" data-v-close aria-label="Close">✕</button></div>
       <div class="v-body"></div>`;
     document.body.appendChild(ov);
     const body = ov.querySelector('.v-body');
-    const close = () => { if (url) URL.revokeObjectURL(url); ov.remove(); document.removeEventListener('keydown', onKey, true); };
+    const close = () => { if (url) URL.revokeObjectURL(url); ov.remove(); unlockScroll(); document.removeEventListener('keydown', onKey, true); };
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } else if (e.key === 'ArrowRight' && items.length > 1) { i = (i + 1) % items.length; paint(); } else if (e.key === 'ArrowLeft' && items.length > 1) { i = (i - 1 + items.length) % items.length; paint(); } };
     document.addEventListener('keydown', onKey, true);
     const cant = (it, why) => `<div class="v-cant"><div class="v-big">${fileIcon(it.name)}</div><b>${esc(it.name)}</b><p class="muted">${why}</p><button type="button" class="btn btn-primary" data-v-dl>⬇ Download to open it</button></div>`;
@@ -540,7 +581,7 @@
       body.innerHTML = '<p class="muted v-wait">Opening…</p>';
       try {
         if (it.pic || /^image\/(png|jpe?g|gif|webp|bmp|svg\+xml)$/.test(mime)) { url = URL.createObjectURL(blob); body.innerHTML = `<img class="v-img" src="${url}" alt="${esc(it.name)}">`; }
-        else if (x === 'pdf' || mime === 'application/pdf') { url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })); body.innerHTML = `<iframe class="v-frame" src="${url}" title="${esc(it.name)}"></iframe><p class="muted small v-tip">If the PDF doesn’t show, use ↗ New tab or ⬇ Download.</p>`; }
+        else if (x === 'pdf' || mime === 'application/pdf') await showPdf(body, blob, ov);
         else if (x === 'docx') { const m = await loadLib('lib/viewers/mammoth.browser.min.js', 'mammoth'); const r = await m.convertToHtml({ arrayBuffer: await blob.arrayBuffer() }); body.innerHTML = `<article class="v-doc">${r.value || '<p class="muted">(This document is empty.)</p>'}</article>`; $$('.v-doc a', body).forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; }); $$('.v-doc script', body).forEach((s) => s.remove()); }
         else if (/^(xlsx|xlsm|xls|ods|csv|tsv)$/.test(x)) {
           const XL = await loadLib('lib/viewers/xlsx.full.min.js', 'XLSX'); const wb = XL.read(new Uint8Array(await blob.arrayBuffer()), { type: 'array' });
@@ -1122,9 +1163,9 @@
       <button type="button" class="check${r.bill && !r.done ? ' bill' : ''}" data-done="${esc(r.id)}" aria-label="${r.done ? 'Mark not done' : r.bill ? 'Pay this bill' : 'Mark done'}" title="${r.bill && !r.done ? 'Pay this bill' : r.done ? 'Mark not done' : 'Done'}">${r.done ? '✓' : r.bill ? '$' : ''}</button>
       <div class="main"><b data-edit="${esc(r.id)}">${esc(showTitle(r))}</b><span class="meta" data-edit="${esc(r.id)}">${meta}</span>${r.notes ? `<span class="notes" data-edit="${esc(r.id)}">${esc(r.notes)}</span>` : ''}
         ${steps.length && !r.done ? `<span class="steps">${steps.map((x, i) => `<label class="step${x.done ? ' ok' : ''}"><input type="checkbox" data-step="${esc(r.id)}|${i}" ${x.done ? 'checked' : ''}> ${esc(x.t)}</label>`).join('')}</span>` : ''}</div>
-      <span class="row-btns">${(r.photos || []).length ? photoThumb(r) : ''}${contactBtns(r)}<button type="button" class="ic star${r.star ? ' on' : ''}" data-star="${esc(r.id)}" title="${r.star ? 'Not important' : 'Important'}" aria-label="Important">${r.star ? '★' : '☆'}</button>
+      <span class="row-btns"><button type="button" class="ic star${r.star ? ' on' : ''}" data-star="${esc(r.id)}" title="${r.star ? 'Not important' : 'Important'}" aria-label="Important">${r.star ? '★' : '☆'}</button>
       ${!r.done && !r.special ? `<button type="button" class="ic" data-snooze="${esc(r.id)}" title="Snooze" aria-label="Snooze">⏰</button>` : ''}
-      <button type="button" class="ic x" data-del="${esc(r.id)}" title="Delete" aria-label="Delete">✕</button></span></div>`;
+      <button type="button" class="ic x" data-del="${esc(r.id)}" title="Delete" aria-label="Delete">✕</button></span>${rowExtras(r)}</div>`;
   }
   function todoColumn(sc) {
     let L = D.todos.filter(inScope(sc)).filter((r) => !r.done);
@@ -1187,23 +1228,22 @@
       && (!q || [p.party, p.memo, p.checkNo, p.amount, p.cat, p.cardBank, p.cardLast4, p.phone, p.address, cxText(p), ...invList(p)].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0));
   }
+  const rowExtras = (r, more = '') => { const h = ((r.photos || []).length ? photoThumb(r) : '') + more + contactBtns(r); return h ? `<div class="row-att">${h}</div>` : ''; };
   function memoRow(p, showScope) {
     const sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length, open = p.status !== 'applied';
     return `<div class="row memo ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="Credit memo">📄</span>
       <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'Credit from' : 'Credit to'} ${esc(p.party || '—')}</b><span class="meta">Credit memo${p.memoNo ? ' #' + esc(p.memoNo) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${cxRow('memo', p) ? ' · ' + cxRow('memo', p) : ''}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
-      ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}${contactBtns(p)}
       <button type="button" class="mstat ${open ? 'open' : 'applied'}" data-mstat="${esc(p.id)}" title="Tap to mark ${open ? 'applied / used' : 'open'}">${open ? '○ Open' : '✓ Applied'}</button>
       <b class="amt">${money(p.amount)}</b>
-      <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
+      <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button>${rowExtras(p, noteLinkBtn(p))}</div>`;
   }
   function payRow(p, showScope) {
     if (isMemo(p)) return memoRow(p, showScope);
     const m = METHODS[p.method] || METHODS.other, sc = SCOPES[p.scope] || SCOPES.business, ph = (p.photos || []).length;
     return `<div class="row ${p.dir === 'in' ? 'in' : 'out'}"><span class="pm" title="${m[1]}">${m[0]}</span>
       <div class="main" data-pedit="${esc(p.id)}"><b>${p.dir === 'in' ? 'From' : 'To'} ${esc(p.party || '—')}</b><span class="meta">${m[1]}${p.method === 'check' && p.checkNo ? ' #' + esc(p.checkNo) : ''}${cardTxt(p) ? ' ' + esc(cardTxt(p)) : ''}${invTxt(p) ? ' · ' + esc(invTxt(p)) : ''} · ${esc(fmtDate(p.date, true))}${cxRow('pay', p) ? ' · ' + cxRow('pay', p) : ''}${p.memo ? ' · ' + esc(p.memo) : ''}${p.cat ? ` · 🏷️ ${esc(p.cat)}` : ''}${showScope ? ` · ${sc[0]} ${sc[1]}` : ''}</span></div>
-      ${ph ? photoThumb(p) : ''}${noteLinkBtn(p)}${contactBtns(p)}
       <b class="amt">${p.dir === 'in' ? '+' : '−'}${money(p.amount)}</b>
-      <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button></div>`;
+      <button type="button" class="ic x" data-pdel="${esc(p.id)}" title="Delete" aria-label="Delete">✕</button>${rowExtras(p, noteLinkBtn(p))}</div>`;
   }
   function payColumn(sc, split) {
     const L = filteredPays(sc), out = L.filter((p) => p.dir !== 'in'), inn = L.filter((p) => p.dir === 'in');
