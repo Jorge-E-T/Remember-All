@@ -731,3 +731,7 @@ html.locked, html.locked body { overflow: hidden; overscroll-behavior: none; }
 .v-body { align-items: stretch; }
 .v-body > .v-img, .v-body > .v-doc, .v-body > .v-text, .v-body > .v-cant, .v-body > .v-wait { align-self: center; }
 @media (max-width: 640px) { .v-pill .vt { display: none; } .v-name { font-size: 14px; } }
+/* link from To do to the Done tab */
+.done-link { display: block; width: 100%; margin-top: 12px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 12px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.done-link:hover { background: rgba(0,0,0,.03); }
+#view-done .row.done b { text-decoration: line-through; }
