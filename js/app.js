@@ -10,7 +10,7 @@
    ========================================================= */
 (function () {
   'use strict';
-  const APP_VERSION = '2026.12.02j';
+  const APP_VERSION = '2026.12.04a';
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -903,7 +903,7 @@
     if (!KEY) return;
     const keepY = scrollY;
     rollSpecials(); autoPurge(); holConfigure(); applyLayout(); paintPill(); paintUndo();
-    if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'memo') renderMemos(); else if (v === 'notes') renderNotes(); else if (v === 'settings') renderSettings();
+    if (v === 'home') renderHome(); else if (v === 'todo') renderTodos(); else if (v === 'cal') renderCal(); else if (v === 'pay') renderPays(); else if (v === 'memo') renderMemos(); else if (v === 'done') renderDone(); else if (v === 'notes') renderNotes(); else if (v === 'settings') renderSettings();
     Orb.mount($('#topOrb'), 50, mood());
     decorateCards();
     if ($('#rmbList')) paintRemember();
@@ -1010,7 +1010,7 @@
   }
 
   /* ---------- LAYOUT (your own tab order, Home sections, colors) ---------- */
-  const TABDEF = { todo: ['✅', 'To do'], cal: ['📅', 'Calendar'], pay: ['💵', 'Payments'], memo: ['📄', 'Credit memos'], notes: ['📝', 'Notes'], settings: ['⚙️', 'Settings'] };
+  const TABDEF = { todo: ['✅', 'To do'], done: ['☑️', 'Done'], cal: ['📅', 'Calendar'], pay: ['💵', 'Payments'], memo: ['📄', 'Credit memos'], notes: ['📝', 'Notes'], settings: ['⚙️', 'Settings'] };
   const HOMEDEF = { hero: ['🔮', 'Glass ball & summary', 'full'], mini: ['📅', 'Mini calendar', 'half'], due: ['✅', 'Coming up', 'half'], pays: ['💵', 'Recent payments', 'half'], month: ['📊', 'This month’s money', 'half'], events: ['🎉', 'Holidays & birthdays', 'half'], notes: ['📝', 'Notes (pinned)', 'half'] };
   const ACCENTS = {
     crimson: ['Crimson', '#7d1420', '#9b1c1c', '#c2413b', '#ff7a6b', '#2a0d12', '#4a121a'],
@@ -1020,10 +1020,11 @@
     amber: ['Amber', '#8a4b00', '#a86000', '#d4891f', '#ffc46b', '#2a1a05', '#4d300a'],
     slate: ['Slate', '#2f3a4a', '#445266', '#64748b', '#aebbd0', '#11161d', '#252e3b']
   };
-  const DEF_LAYOUT = { tabs: ['todo', 'cal', 'pay', 'memo', 'notes', 'settings'], hidden: [], home: ['hero', 'mini', 'due', 'events', 'pays', 'month'], homeHidden: ['month'], accent: 'crimson', ball: 'm', week: 0, homeWide: ['hero'] };
+  const DEF_LAYOUT = { tabs: ['todo', 'done', 'cal', 'pay', 'memo', 'notes', 'settings'], hidden: [], home: ['hero', 'mini', 'due', 'events', 'pays', 'month'], homeHidden: ['month'], accent: 'crimson', ball: 'm', week: 0, homeWide: ['hero'] };
   function layout() {
     const L = { ...DEF_LAYOUT, ...((D.cfg && D.cfg.layout) || {}) };
     const fill = (arr, def) => [...(arr || []).filter((k) => def[k]), ...Object.keys(def).filter((k) => !(arr || []).includes(k))];
+    if (L.tabs && !L.tabs.includes('done')) { const i = L.tabs.indexOf('todo'); L.tabs = [...L.tabs]; L.tabs.splice(i < 0 ? 0 : i + 1, 0, 'done'); }
     if (L.tabs && !L.tabs.includes('notes')) { const i = L.tabs.indexOf('memo') >= 0 ? L.tabs.indexOf('memo') : L.tabs.indexOf('pay'); L.tabs = [...L.tabs]; L.tabs.splice(i < 0 ? L.tabs.length : i + 1, 0, 'notes'); }
     if (L.tabs && !L.tabs.includes('memo')) { const i = L.tabs.indexOf('pay'); L.tabs = [...L.tabs]; L.tabs.splice(i < 0 ? L.tabs.length : i + 1, 0, 'memo'); }
     L.tabs = fill(L.tabs, TABDEF); L.home = fill(L.home, HOMEDEF);
@@ -1174,7 +1175,8 @@
     const by = {}; L.forEach((r) => (by[bucket(r)] ||= []).push(r));
     const c = counts(D.todos.filter(inScope(sc)));
     const head = sc && ui.tMode === 'split' ? scopeHead(sc, ` <span class="muted small">${c.open} open${c.overdue ? ` · <b class="neg">${c.overdue} overdue</b>` : ''}</span>`) : '';
-    const doneBox = doneL.length ? `<details class="group g-done done-box" data-done-box ${ui.doneOpen === false ? '' : 'open'}><summary><h4>✅ Completed <i class="pill">${doneL.length}</i></h4></summary>
+    const doneBox = doneL.length ? `<button type="button" class="done-link" data-go="done">☑️ ${doneL.length} finished — see the <b>Done</b> tab →</button>` : '';
+    const doneBoxOld = doneL.length ? `<details class="group g-done done-box" data-done-box ${ui.doneOpen === false ? '' : 'open'}><summary><h4>✅ Completed <i class="pill">${doneL.length}</i></h4></summary>
       <p class="muted small">Tick ○ again to bring one back. “Clear completed” moves them to Recently deleted.</p>${limited('done-' + (sc || 'all'), doneL, 15, (r) => todoRow(r, !sc))}</details>` : '';
     return `<div class="col">${head}${L.length ? Object.keys(GROUPS).filter((g) => g !== 'done' && by[g]).map((g) => `<div class="group g-${g}"><h4>${GROUPS[g]} <i class="pill">${by[g].length}</i></h4>${by[g].map((r) => todoRow(r, !sc)).join('')}</div>`).join('')
       : `<div class="empty">✨ Nothing to remember${sc ? ' here' : ''}.</div>`}${doneBox}</div>`;
@@ -1192,7 +1194,6 @@
           <select name="s" aria-label="Business or personal">${opt(SCOPES, sc0)}</select>
           <button class="btn btn-primary" type="submit">＋ Add</button><button class="btn" type="button" data-more title="Add with time, repeat and notes">More…</button></form>
         <div class="filters">${seg('tMode', ui.tMode, MODES, 'modes')}
-          ${doneN ? '<button type="button" class="linklike small" data-clear-done>Clear completed</button>' : ''}
           ${D.trash.length ? `<button type="button" class="linklike small" data-go-trash>🗑 Recently deleted (${D.trash.length})</button>` : ''}</div></div>
       <div class="${scopes.length > 1 ? 'split' : ''}">${scopes.map(todoColumn).join('')}</div></div>`;
     const form = $('#quickAdd');
@@ -1866,6 +1867,39 @@
     document.addEventListener('contextmenu', (e) => { if (ttsOn() && (armed || timer) && e.target.closest(TTS_SEL)) e.preventDefault(); }, true);
     window.addEventListener('scroll', () => { if (timer) reset(); }, { passive: true, capture: true });
     if ('speechSynthesis' in window) speechSynthesis.getVoices(); // warm up the voice list
+  }
+
+  /* ---------- DONE TAB: every finished reminder (with its pictures and documents), newest first ---------- */
+  function filteredDone(sc) {
+    const q = (ui.dq || '').trim().toLowerCase(), R = ui.dRange || 'all';
+    return D.todos.filter((r) => r.done).filter(inScope(sc))
+      .filter((r) => R === 'all' || inRange(toISO(new Date(r.doneAt || r.updatedAt || Date.now())), R))
+      .filter((r) => !q || [r.title, r.notes, r.cat, r.phone, r.address, cxText(r), ...(r.steps || []).map((x) => x.t), ...(r.photos || []).map((x) => (D.photos[x] || {}).name || '')].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => (b.doneAt || b.updatedAt || 0) - (a.doneAt || a.updatedAt || 0));
+  }
+  function doneColumn(sc, split) {
+    const L = filteredDone(sc), months = {};
+    L.forEach((r) => { const k = toISO(new Date(r.doneAt || r.updatedAt || Date.now())).slice(0, 7); (months[k] ||= []).push(r); });
+    return `<div class="col">${split ? scopeHead(sc) : ''}
+      ${L.length ? Object.entries(months).map(([ym, arr]) => `<div class="group g-done"><h4>${new Date(ym + '-15T12:00:00').toLocaleDateString(undefined, { month: 'long', year: 'numeric' })} <i class="pill">${arr.length}</i></h4>${arr.map((r) => todoRow(r, !sc)).join('')}</div>`).join('')
+        : `<div class="empty">${(ui.dq || '').trim() || (ui.dRange || 'all') !== 'all' ? 'Nothing finished matches.' : '☑️ Nothing finished yet.<br><small>When you tick ○ on a reminder, it moves here with its pictures and documents.</small>'}</div>`}</div>`;
+  }
+  function renderDone() {
+    const box = $('#view-done'); if (!box) return;
+    const a0 = document.activeElement, keep = a0 && box.contains(a0) && a0.matches('[data-dq]') ? { v: a0.value, p: a0.selectionStart } : null;
+    const scopes = scopesFor(ui.dMode || 'all'), split = scopes.length > 1, sc1 = ui.dMode === 'business' || ui.dMode === 'personal' ? ui.dMode : null;
+    const all = D.todos.filter((r) => r.done).filter(inScope(sc1)).length;
+    box.innerHTML = `<div class="card" id="doneMain"><div class="tools">
+        <p class="muted small" style="margin:0 0 8px">Finished reminders stay here — with their pictures and documents — until you clear them. Tick ✓ again to put one back on your To do list. (Repeating reminders don’t come here: ticking one moves it to its next date.)</p>
+        <div class="addrow"><input type="search" data-mic placeholder="Search finished reminders, notes, file names…" value="${esc(ui.dq || '')}" data-dq aria-label="Search finished reminders"></div>
+        <div class="filters">${seg('dMode', ui.dMode || 'all', MODES, 'modes')}</div>
+        <div class="filters"><select data-sel="dRange" aria-label="When finished">${[['all', 'Any time'], ['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['lastyear', 'Last year']].map(([v, l]) => `<option value="${v}"${v === (ui.dRange || 'all') ? ' selected' : ''}>Finished: ${l}</option>`).join('')}</select>
+          <span class="muted small">${all} finished</span>
+          ${all ? '<button type="button" class="linklike small" data-clear-done="done">Clear finished…</button>' : ''}
+          ${D.trash.some((t) => t.list === 'todos') ? '<button type="button" class="linklike small" data-go-trash>🗑 Recently deleted</button>' : ''}</div></div>
+      <div class="${split ? 'split' : ''}">${scopes.map((sc) => doneColumn(sc, split)).join('')}</div></div>`;
+    if (window.Voice) Voice.attach(box);
+    if (keep) { const i = $('[data-dq]', box); i.value = keep.v; i.focus(); try { i.setSelectionRange(keep.p, keep.p); } catch (_) { /* ignore */ } }
   }
 
   /* ---------- CREDIT MEMOS (kept with payments, but never counted as payments) ---------- */
@@ -2583,8 +2617,9 @@
       if ((b = t.closest('[data-wide]'))) { const L = layout(), w = new Set(L.homeWide || ['hero']); if (w.has(b.dataset.wide)) w.delete(b.dataset.wide); else w.add(b.dataset.wide); setLayout({ homeWide: [...w] }); return; }
       if (t.closest('[data-sizes-reset]')) { saveSizes({}); refresh(); toast('All sizes reset', 'ok'); return; }
       if (t.closest('[data-clear-done]')) {
-        const sc = ui.tMode === 'business' || ui.tMode === 'personal' ? ui.tMode : null;
-        const done = D.todos.filter((r) => r.done).filter(inScope(sc));
+        const mode = t.closest('[data-clear-done]').dataset.clearDone === 'done' ? ui.dMode : ui.tMode;
+        const sc = mode === 'business' || mode === 'personal' ? mode : null;
+        const done = (t.closest('[data-clear-done]').dataset.clearDone === 'done' ? filteredDone(sc) : D.todos.filter((r) => r.done).filter(inScope(sc)));
         confirmBox('Clear done reminders?', `${done.length} finished reminder${done.length === 1 ? '' : 's'} will move to Recently deleted (you can bring them back for 30 days).`, 'Clear', true).then((ok) => {
           if (!ok) return; takeSnapshot('before clearing done'); dropIds(done.map((r) => r.id)); toast(`${done.length} moved to Recently deleted`, 'ok', { label: 'Undo', fn: undoLast });
         });
@@ -2635,7 +2670,7 @@
     // a file dropped where there's no drop box mustn't make the browser leave the app
     ['dragover', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => { if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files') && !e.defaultPrevented) { e.preventDefault(); if (ev === 'drop') toast('Open a reminder, payment, credit memo or note and drop the file in its 📎 box.'); } }));
     document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('[data-hol-details]')) { ui.holOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-done-box]')) { ui.doneOpen = e.target.open; saveUi(); } if (e.target.matches && e.target.matches('[data-ncol]')) { const k = e.target.dataset.ncol; if (k.startsWith('g:')) { const O = nOpenCards(); if (e.target.open) O[k] = 1; else delete O[k]; } else { const C = nClosed(); if (e.target.open) delete C[k]; else C[k] = 1; } saveUi(); } }, true);
-    document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-mq]')) { ui.mq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-nq]')) { ui.nq = e.target.value; saveUi(); refresh(); } });
+    document.addEventListener('input', (e) => { if (e.target.matches('[data-pq]')) { ui.pq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-mq]')) { ui.mq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-nq]')) { ui.nq = e.target.value; saveUi(); refresh(); } if (e.target.matches('[data-dq]')) { ui.dq = e.target.value; saveUi(); refresh(); } });
     // the date changes at midnight — redraw if the app stays open
     let day = today(); setInterval(() => { if (today() !== day) { day = today(); refresh(); } }, 60000);
     showLock();
